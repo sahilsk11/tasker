@@ -26,7 +26,7 @@ void test("durable indexing replaces stale chunks and removes deleted messages",
         .run("task-search", "Index recovery task");
       database
         .prepare(
-          "INSERT INTO task_sessions (id, task_id, provider, display_title) VALUES (?, ?, ?, ?)"
+          "INSERT INTO sessions (id, task_id, provider, display_title) VALUES (?, ?, ?, ?)"
         )
         .run("session-search", "task-search", "codex", "Index recovery conversation");
 
@@ -38,7 +38,7 @@ void test("durable indexing replaces stale chunks and removes deleted messages",
       database
         .prepare(
           `
-            INSERT INTO task_session_messages (
+            INSERT INTO session_messages (
               id, session_id, external_id, ordinal, role, text, content_hash
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
           `
@@ -86,7 +86,7 @@ void test("durable indexing replaces stale chunks and removes deleted messages",
     const updateDatabase = new SqliteDatabase(databasePath);
     updateDatabase.pragma("foreign_keys = ON");
     updateDatabase
-      .prepare("UPDATE task_session_messages SET text = ?, content_hash = ? WHERE id = ?")
+      .prepare("UPDATE session_messages SET text = ?, content_hash = ? WHERE id = ?")
       .run("Current passage activefreshmarker", "v2", "message-search");
     updateDatabase.close();
 
@@ -108,7 +108,7 @@ void test("durable indexing replaces stale chunks and removes deleted messages",
     const deleteDatabase = new SqliteDatabase(databasePath);
     deleteDatabase.pragma("foreign_keys = ON");
     deleteDatabase
-      .prepare("DELETE FROM task_session_messages WHERE id = ?")
+      .prepare("DELETE FROM session_messages WHERE id = ?")
       .run("message-search");
     deleteDatabase.close();
 
@@ -372,13 +372,13 @@ async function createSearchDatabase(initialMessage: string): Promise<{
       .run("task-search", "Existing Task");
     database
       .prepare(
-        "INSERT INTO task_sessions (id, task_id, provider, display_title) VALUES (?, ?, ?, ?)"
+        "INSERT INTO sessions (id, task_id, provider, display_title) VALUES (?, ?, ?, ?)"
       )
       .run("session-search", "task-search", "codex", "Existing Session");
     database
       .prepare(
         `
-          INSERT INTO task_session_messages (
+          INSERT INTO session_messages (
             id, session_id, external_id, ordinal, role, text, content_hash
           ) VALUES (?, ?, ?, ?, ?, ?, ?)
         `
@@ -402,7 +402,7 @@ function updateMessage(databasePath: string, text: string): void {
   const database = new SqliteDatabase(databasePath);
   try {
     database
-      .prepare("UPDATE task_session_messages SET text = ?, content_hash = ? WHERE id = ?")
+      .prepare("UPDATE session_messages SET text = ?, content_hash = ? WHERE id = ?")
       .run(text, text, "message-search");
   } finally {
     database.close();
@@ -427,7 +427,7 @@ function deleteMessage(databasePath: string): void {
   const database = new SqliteDatabase(databasePath);
   try {
     database
-      .prepare("DELETE FROM task_session_messages WHERE id = ?")
+      .prepare("DELETE FROM session_messages WHERE id = ?")
       .run("message-search");
   } finally {
     database.close();
@@ -449,7 +449,7 @@ function updateTaskTitle(databasePath: string, title: string): void {
 function updateSessionTitle(databasePath: string, title: string): void {
   const database = new SqliteDatabase(databasePath);
   try {
-    database.prepare("UPDATE task_sessions SET display_title = ? WHERE id = ?").run(
+    database.prepare("UPDATE sessions SET display_title = ? WHERE id = ?").run(
       title,
       "session-search"
     );

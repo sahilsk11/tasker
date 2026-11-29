@@ -122,7 +122,7 @@ implements TaskMemorySearchRepository {
             SELECT s.id AS session_id, s.display_title AS session_title,
               s.source_url AS session_source_url,
               t.id AS task_id, t.title AS task_title
-            FROM task_sessions AS s
+            FROM sessions AS s
             JOIN tasks AS t ON t.id = s.task_id
             WHERE s.id = ?
           `
@@ -147,8 +147,8 @@ implements TaskMemorySearchRepository {
             s.id AS session_id, s.display_title AS session_title,
             s.source_url AS session_source_url,
             t.id AS task_id, t.title AS task_title
-          FROM task_session_messages AS m
-          JOIN task_sessions AS s ON s.id = m.session_id
+          FROM session_messages AS m
+          JOIN sessions AS s ON s.id = m.session_id
           JOIN tasks AS t ON t.id = s.task_id
           WHERE m.id = ?
         `
@@ -315,7 +315,7 @@ implements TaskMemorySearchRepository {
           FROM task_memory_search_fts AS f
           JOIN task_memory_search_documents AS d ON d.rowid = f.rowid
           JOIN tasks AS t ON t.id = d.task_id
-          LEFT JOIN task_sessions AS s ON s.id = d.session_id
+          LEFT JOIN sessions AS s ON s.id = d.session_id
           WHERE task_memory_search_fts MATCH ?
           ORDER BY bm25(task_memory_search_fts, 8.0, 1.0), d.vector_id
           LIMIT ?
@@ -341,7 +341,7 @@ implements TaskMemorySearchRepository {
           FROM task_memory_search_vectors AS v
           JOIN task_memory_search_documents AS d ON d.rowid = v.rowid
           JOIN tasks AS t ON t.id = d.task_id
-          LEFT JOIN task_sessions AS s ON s.id = d.session_id
+          LEFT JOIN sessions AS s ON s.id = d.session_id
           WHERE v.embedding MATCH ? AND k = ?
           ORDER BY v.distance, d.vector_id
         `

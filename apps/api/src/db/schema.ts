@@ -4,12 +4,12 @@ import type { TaskArtifactLabel } from "../domain/task-artifact.js";
 import type { TaskSessionMessageRole } from "../domain/task-session-message.js";
 
 export type Database = {
+  readonly session_messages: TaskSessionMessagesTable;
+  readonly sessions: TaskSessionsTable;
   readonly task_action_overrides: TaskActionOverridesTable;
   readonly task_artifacts: TaskArtifactsTable;
   readonly task_dependencies: TaskDependenciesTable;
   readonly task_pull_requests: TaskPullRequestsTable;
-  readonly task_session_messages: TaskSessionMessagesTable;
-  readonly task_sessions: TaskSessionsTable;
   readonly task_memory_search_documents: TaskMemorySearchDocumentsTable;
   readonly task_memory_search_jobs: TaskMemorySearchJobsTable;
   readonly task_tickets: TaskTicketsTable;
@@ -109,7 +109,8 @@ export type TaskSessionsTable = {
   readonly metadata_json: string | null;
   readonly provider: string;
   readonly provider_id: string | null;
-  readonly task_id: string;
+  readonly provider_scope: string | null;
+  readonly task_id: string | null;
   readonly transcript_path: string | null;
 };
 

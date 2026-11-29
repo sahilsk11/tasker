@@ -67,17 +67,12 @@ export function parseT3ThreadLink(value: string | null | undefined): {
     return null;
   }
   const [environmentId, threadId, ...rest] = url.pathname.slice(1).split("/");
-  if (environmentId === undefined || threadId === undefined || rest.length > 0) {
+  if (!environmentId || !threadId || rest.length > 0) {
     return null;
   }
-  try {
-    return {
-      environmentId: decodeURIComponent(environmentId),
-      threadId: decodeURIComponent(threadId)
-    };
-  } catch {
-    return null;
-  }
+  // T3 writes the ID verbatim in a v2 link, including percent escapes
+  // that are part of the ID for delegated threads.
+  return { environmentId, threadId };
 }
 
 /**

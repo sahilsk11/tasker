@@ -100,6 +100,15 @@ void test("a T3 deep link supplies the identity and must match an explicit ident
       sourceUrl: "t3-thread://v2/env-a/thread-9"
     });
     assert.equal(mismatch.statusCode, 400);
+
+    const delegatedId = "thread:delegated-task:command%3Amcp%3Aabc";
+    const delegated = await register(app, {
+      provider: "t3",
+      providerId: delegatedId,
+      providerScope: "env-a",
+      sourceUrl: `t3-thread://v2/env-a/${delegatedId}`
+    });
+    assert.equal(delegated.session.providerId, delegatedId);
   });
 });
 
@@ -173,6 +182,19 @@ void test("legacy unscoped T3 rows are adopted once and conflict when ambiguous"
     });
     assert.equal(ambiguous.statusCode, 409);
     assert.equal(countSessions(databasePath, "thread-dup"), 2);
+
+    insertLegacySession(databasePath, {
+      providerId: "thread-other-env",
+      sourceUrl: "t3-thread://v2/env-b/thread-other-env",
+      taskId
+    });
+    const scoped = await register(app, {
+      provider: "t3",
+      providerId: "thread-other-env",
+      providerScope: "env-a"
+    });
+    assert.equal(scoped.session.taskId, null);
+    assert.equal(countSessions(databasePath, "thread-other-env"), 2);
   });
 });
 
@@ -266,14 +288,15 @@ async function createTask(app: App, title: string): Promise<string> {
 
 function insertLegacySession(
   databasePath: string,
-  input: { readonly providerId: string; readonly taskId: string }
+  input: { readonly providerId: string; readonly sourceUrl?: string; readonly taskId: string }
 ): void {
   const db = new Database(databasePath);
   try {
-    db.prepare("INSERT INTO sessions (id, task_id, provider, provider_id) VALUES (?, ?, 't3', ?)").run(
+    db.prepare("INSERT INTO sessions (id, task_id, provider, provider_id, source_url) VALUES (?, ?, 't3', ?, ?)").run(
       randomUUID(),
       input.taskId,
-      input.providerId
+      input.providerId,
+      input.sourceUrl ?? null
     );
   } finally {
     db.close();

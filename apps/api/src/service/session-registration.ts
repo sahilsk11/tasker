@@ -1,13 +1,13 @@
 import type { CreateSessionInput, SessionContext, TaskSession } from "../domain/task-session.js";
+import { parseT3ThreadLink, t3SessionProvider } from "../domain/task-session.js";
 import { isUniqueConstraintError, type TaskSessionRepository } from "../repository/task-session.repository.js";
 import { BadRequestError, ConflictError } from "./errors.js";
 
 const maxRegistrationAttempts = 3;
 
 /**
- * Registers a session. Sessions with a source identity (a provider scope plus
- * provider ID, or a T3 provider ID) are idempotent: the same identity always
- * returns the same row. Everything else is inserted as a new row.
+ * Registers a session. Scoped source identities are unique. For unscoped T3
+ * requests, look for a single existing row with that thread ID.
  */
 export async function registerSession(
   sessions: TaskSessionRepository,
@@ -61,12 +61,16 @@ async function registerScopedSource(
     }
 
     // Legacy rows that could not be backfilled with a scope are unscoped.
-    const legacy = await sessions.listByIdentity(input.provider, providerId, null);
+    const legacy = (await sessions.listByIdentity(input.provider, providerId, null)).filter((row) => {
+      const source = input.provider === t3SessionProvider ? parseT3ThreadLink(row.sourceUrl) : null;
+      return source == null || source.environmentId === providerScope;
+    });
     if (legacy.length > 1) {
       throw ambiguousIdentityError(input, legacy);
     }
     const [legacyRow] = legacy;
     if (legacyRow !== undefined) {
+      requireCompatibleTask(legacyRow, input.taskId);
       try {
         const adopted = await sessions.adoptProviderScope(legacyRow.id, providerScope);
         if (adopted != null) {
@@ -111,10 +115,8 @@ async function reconcileExisting(
   input: CreateSessionInput
 ): Promise<TaskSession> {
   let session = existing;
+  requireCompatibleTask(session, input.taskId);
   if (input.taskId != null && session.taskId !== input.taskId) {
-    if (session.taskId != null) {
-      throw linkedElsewhereError(session);
-    }
     const linked =
       (await sessions.linkToTask(session.id, input.taskId)) ?? (await sessions.findById(session.id));
     if (linked?.taskId !== input.taskId) {
@@ -128,6 +130,12 @@ async function reconcileExisting(
     return session;
   }
   return (await sessions.updateContextById(session.id, context)) ?? session;
+}
+
+function requireCompatibleTask(session: TaskSession, taskId: CreateSessionInput["taskId"]): void {
+  if (taskId != null && session.taskId != null && session.taskId !== taskId) {
+    throw linkedElsewhereError(session);
+  }
 }
 
 function contextOf(input: CreateSessionInput): SessionContext {

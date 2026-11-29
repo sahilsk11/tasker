@@ -582,6 +582,9 @@ export class TaskService {
     if (existing == null) {
       return input;
     }
+    if (existing.taskId == null) {
+      throw new BadRequestError(`Session ${sessionId} is not linked to a task`);
+    }
     const provider = input.provider ?? existing.provider;
     const identity = resolveSessionSourceIdentity({
       provider,

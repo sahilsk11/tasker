@@ -5,7 +5,7 @@ import type {
 } from "@cloudflare/workers-types";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,19 +30,9 @@ void test("Cloudflare Worker D1 path chunks within 100 params and preserves atom
   sqlite.pragma("foreign_keys = ON");
 
   try {
-    sqlite.exec(readFileSync(join(d1MigrationsDirectory, "0001_baseline.sql"), "utf8"));
-    sqlite.exec(
-      readFileSync(join(d1MigrationsDirectory, "0002_session_context.sql"), "utf8")
-    );
-    sqlite.exec(
-      readFileSync(join(d1MigrationsDirectory, "0003_task_session_messages.sql"), "utf8")
-    );
-    sqlite.exec(
-      readFileSync(
-        join(d1MigrationsDirectory, "0004_task_sessions_provider_id_idx.sql"),
-        "utf8"
-      )
-    );
+    for (const migration of readdirSync(d1MigrationsDirectory).filter((name) => name.endsWith(".sql")).sort()) {
+      sqlite.exec(readFileSync(join(d1MigrationsDirectory, migration), "utf8"));
+    }
 
     const { d1, getBatchCount, getMaxParamsSeen } = createStrictD1Adapter(sqlite);
     const env = {

@@ -1,5 +1,12 @@
--- Standalone sessions (task_id IS NULL) cannot exist in the old schema, so they
--- and their messages are discarded. provider_scope is dropped.
+-- The previous schema requires a task. Refuse the downgrade while standalone
+-- conversations exist so neither their messages nor their attribution is lost.
+CREATE TEMP TABLE standalone_sessions_rollback_guard (
+  session_count integer CONSTRAINT cannot_downgrade_with_standalone_sessions CHECK (session_count = 0)
+);
+INSERT INTO standalone_sessions_rollback_guard
+SELECT count(*) FROM sessions WHERE task_id IS NULL;
+DROP TABLE standalone_sessions_rollback_guard;
+
 DROP TRIGGER task_memory_search_message_task_update;
 DROP TRIGGER task_memory_search_session_task_update;
 DROP TRIGGER task_memory_search_standalone_session_delete;
@@ -10,8 +17,6 @@ DROP TRIGGER task_memory_search_session_delete;
 DROP TRIGGER task_memory_search_session_title_update;
 DROP TRIGGER task_memory_search_session_insert;
 DROP TRIGGER task_memory_search_task_title_update;
-
-DELETE FROM sessions WHERE task_id IS NULL;
 
 CREATE TABLE task_sessions (
   id text PRIMARY KEY,

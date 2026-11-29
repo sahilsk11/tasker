@@ -50,7 +50,8 @@ WITH parsed AS (
     substr(substr(source_url, 16), 1, instr(substr(source_url, 16), '/') - 1) AS environment_id,
     substr(substr(source_url, 16), instr(substr(source_url, 16), '/') + 1) AS thread_id
   FROM sessions
-  WHERE provider_id IS NOT NULL
+  WHERE provider = 't3'
+    AND provider_id IS NOT NULL
     AND source_url GLOB 't3-thread://v2/*'
     AND instr(substr(source_url, 16), '/') > 1
 ),

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -21,6 +21,37 @@ const migrationsDirectory = new URL("../../migrations", import.meta.url).pathnam
 const d1MigrationsDirectory = new URL("../../d1/migrations", import.meta.url).pathname;
 const SQLITE_MIGRATION = "000021_standalone_sessions.up.sql";
 const D1_MIGRATION = "0006_standalone_sessions.sql";
+
+void test("SQLite downgrade refuses to discard standalone conversations", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tasker-standalone-session-downgrade-"));
+  const databasePath = join(dir, "tasker.sqlite");
+  try {
+    migrate({ databasePath, migrationsDirectory });
+    const sql = await readFile(join(migrationsDirectory, "000021_standalone_sessions.down.sql"), "utf8");
+    const database = new SqliteDatabase(databasePath);
+    try {
+      database.pragma("foreign_keys = ON");
+      const rollback = database.transaction(() => database.exec(sql));
+      database.exec(`
+        INSERT INTO tasks (id, title) VALUES ('task', 'Linked task');
+        INSERT INTO sessions (id, provider) VALUES ('standalone', 't3');
+        INSERT INTO session_messages (id, session_id, external_id, ordinal, role, text, content_hash)
+        VALUES ('message', 'standalone', 'external', 0, 'user', 'Keep this', 'hash');
+      `);
+      assert.throws(rollback, /cannot_downgrade_with_standalone_sessions/u);
+      assert.deepEqual(database.prepare("SELECT text FROM session_messages").all(), [{ text: "Keep this" }]);
+
+      database.exec("UPDATE sessions SET task_id = 'task' WHERE id = 'standalone'");
+      rollback();
+      assert.deepEqual(database.prepare("SELECT text FROM task_session_messages").all(), [{ text: "Keep this" }]);
+      assert.deepEqual(database.pragma("foreign_key_check"), []);
+    } finally {
+      database.close();
+    }
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
 
 void test("SQLite upgrade preserves linked sessions and guards standalone sessions", async () => {
   const dir = await mkdtemp(join(tmpdir(), "tasker-standalone-sessions-"));

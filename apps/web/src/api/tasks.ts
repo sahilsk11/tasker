@@ -59,7 +59,8 @@ export type ApiSession = {
   readonly metadata: Record<string, unknown> | null;
   readonly provider: string;
   readonly providerId: string | null;
-  readonly taskId: string;
+  readonly providerScope: string | null;
+  readonly taskId: string | null;
   readonly transcriptPath: string | null;
 };
 
@@ -344,8 +345,8 @@ export async function createTaskSession(
   input: CreateTaskSessionInput
 ): Promise<ApiSession> {
   const { session } = await apiClient.post<{ readonly session: ApiSession }>(
-    `/tasks/${taskId}/sessions`,
-    input
+    "/sessions",
+    { ...input, taskId }
   );
   return session;
 }

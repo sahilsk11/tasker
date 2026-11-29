@@ -604,10 +604,11 @@ async function createSession(
   const response = await app.inject({
     method: "POST",
     payload: {
+      taskId,
       ...payload,
       provider: "codex"
     },
-    url: `/tasks/${taskId}/sessions`
+    url: "/sessions"
   });
   assert.equal(response.statusCode, 201);
   return (readJson(response.body) as { readonly session: { readonly id: string } })

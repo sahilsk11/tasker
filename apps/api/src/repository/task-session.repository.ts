@@ -3,7 +3,7 @@ import type { Kysely } from "kysely";
 import type { Database, TaskSessionRow } from "../db/schema.js";
 import type {
   ClaimTaskSessionInput,
-  CreateTaskSessionInput,
+  CreateSessionInput,
   SessionContext,
   SessionProvider,
   TaskSession
@@ -25,15 +25,32 @@ export type TaskSessionRepository = {
     sessionId: string,
     input: ClaimTaskSessionInput
   ) => Promise<TaskSession | null>;
-  readonly createForTask: (
-    taskId: TaskId,
-    input: CreateTaskSessionInput
-  ) => Promise<TaskSession>;
+  readonly adoptProviderScope: (
+    sessionId: string,
+    providerScope: string
+  ) => Promise<TaskSession | null>;
+  readonly create: (input: CreateSessionInput) => Promise<TaskSession>;
+  /** Inserts unless the (provider, providerScope, providerId) identity is already registered. */
+  readonly createIfIdentityFree: (input: CreateSessionInput) => Promise<TaskSession | null>;
   readonly findById: (sessionId: string) => Promise<TaskSession | null>;
+  readonly findByIdentity: (
+    provider: SessionProvider,
+    providerScope: string,
+    providerId: string
+  ) => Promise<TaskSession | null>;
+  /** `providerScope`: undefined matches any scope, null only unscoped rows. */
+  readonly listByIdentity: (
+    provider: SessionProvider,
+    providerId: string,
+    providerScope?: string | null
+  ) => Promise<readonly TaskSession[]>;
+  readonly linkToTask: (sessionId: string, taskId: TaskId) => Promise<TaskSession | null>;
   readonly listByProviderAndProviderId: (
     provider: SessionProvider,
-    providerId: string
+    providerId: string,
+    providerScope?: string
   ) => Promise<readonly TaskSession[]>;
+  readonly updateContextById: (sessionId: string, input: SessionContext) => Promise<TaskSession | null>;
   readonly listByTaskId: (taskId: TaskId) => Promise<readonly TaskSession[]>;
 };
 
@@ -54,6 +71,7 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
       metadata_json: string | null;
       provider: string;
       provider_id: string | null;
+      provider_scope: string | null;
       transcript_path: string | null;
     }> = {
       ...contextValues(input),
@@ -73,12 +91,15 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
     if (input.providerId !== undefined) {
       values.provider_id = input.providerId;
     }
+    if (input.providerScope !== undefined) {
+      values.provider_scope = input.providerScope;
+    }
     if (input.transcriptPath !== undefined) {
       values.transcript_path = input.transcriptPath;
     }
 
     const row = await this.db
-      .updateTable("task_sessions")
+      .updateTable("sessions")
       .set(values)
       .where("id", "=", sessionId)
       .where("claimed_at", "is", null)
@@ -88,34 +109,107 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
     return row == null ? null : toTaskSession(row);
   }
 
-  public async createForTask(
-    taskId: TaskId,
-    input: CreateTaskSessionInput
-  ): Promise<TaskSession> {
-    const now = new Date();
-    const claimedAt = input.claimedAt === undefined ? now : input.claimedAt;
+  public async create(input: CreateSessionInput): Promise<TaskSession> {
     const row = await this.db
-      .insertInto("task_sessions")
-      .values({
-        action_id: input.actionId ?? null,
-        app_name: input.appName ?? null,
-        client_name: input.clientName ?? null,
-        display_title: input.displayTitle ?? null,
-        machine_name: input.machineName ?? null,
-        source_url: input.sourceUrl === undefined ? safeSessionUrl(input.metadata?.["url"]) : input.sourceUrl,
-        claimed_at: nullableIsoDate(claimedAt),
-        created_at: now.toISOString(),
-        id: randomUUID(),
-        metadata_json: serializeMetadata(input.metadata),
-        provider: input.provider,
-        provider_id: input.providerId ?? null,
-        task_id: taskId,
-        transcript_path: input.transcriptPath ?? null
-      })
+      .insertInto("sessions")
+      .values(toInsertRow(input))
       .returningAll()
       .executeTakeFirstOrThrow();
 
     return toTaskSession(row);
+  }
+
+  public async createIfIdentityFree(input: CreateSessionInput): Promise<TaskSession | null> {
+    const row = await this.db
+      .insertInto("sessions")
+      .values(toInsertRow(input))
+      .onConflict((conflict) =>
+        conflict
+          .columns(["provider", "provider_scope", "provider_id"])
+          .where("provider_scope", "is not", null)
+          .where("provider_id", "is not", null)
+          .doNothing()
+      )
+      .returningAll()
+      .executeTakeFirst();
+
+    return row == null ? null : toTaskSession(row);
+  }
+
+  public async adoptProviderScope(
+    sessionId: string,
+    providerScope: string
+  ): Promise<TaskSession | null> {
+    const row = await this.db
+      .updateTable("sessions")
+      .set({ provider_scope: providerScope })
+      .where("id", "=", sessionId)
+      .where("provider_scope", "is", null)
+      .returningAll()
+      .executeTakeFirst();
+    return row == null ? null : toTaskSession(row);
+  }
+
+  public async linkToTask(sessionId: string, taskId: TaskId): Promise<TaskSession | null> {
+    const row = await this.db
+      .updateTable("sessions")
+      .set({ task_id: taskId })
+      .where("id", "=", sessionId)
+      .where("task_id", "is", null)
+      .returningAll()
+      .executeTakeFirst();
+    return row == null ? null : toTaskSession(row);
+  }
+
+  public async findByIdentity(
+    provider: SessionProvider,
+    providerScope: string,
+    providerId: string
+  ): Promise<TaskSession | null> {
+    const row = await this.db
+      .selectFrom("sessions")
+      .selectAll()
+      .where("provider", "=", provider)
+      .where("provider_scope", "=", providerScope)
+      .where("provider_id", "=", providerId)
+      .executeTakeFirst();
+    return row == null ? null : toTaskSession(row);
+  }
+
+  public async listByIdentity(
+    provider: SessionProvider,
+    providerId: string,
+    providerScope?: string | null
+  ): Promise<readonly TaskSession[]> {
+    let query = this.db
+      .selectFrom("sessions")
+      .selectAll()
+      .where("provider", "=", provider)
+      .where("provider_id", "=", providerId);
+    if (providerScope === null) {
+      query = query.where("provider_scope", "is", null);
+    } else if (providerScope !== undefined) {
+      query = query.where("provider_scope", "=", providerScope);
+    }
+    const rows = await query.orderBy("created_at", "asc").orderBy("id", "asc").execute();
+    return rows.map(toTaskSession);
+  }
+
+  public async updateContextById(
+    sessionId: string,
+    input: SessionContext
+  ): Promise<TaskSession | null> {
+    const values = contextValues(input);
+    if (Object.keys(values).length === 0) {
+      return this.findById(sessionId);
+    }
+    const row = await this.db
+      .updateTable("sessions")
+      .set(values)
+      .where("id", "=", sessionId)
+      .returningAll()
+      .executeTakeFirst();
+    return row == null ? null : toTaskSession(row);
   }
 
   public async updateContext(taskId: TaskId, sessionId: string, input: SessionContext): Promise<TaskSession | null> {
@@ -126,7 +220,7 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
     }
 
     const row = await this.db
-      .updateTable("task_sessions")
+      .updateTable("sessions")
       .set(values)
       .where("task_id", "=", taskId)
       .where("id", "=", sessionId)
@@ -137,7 +231,7 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
 
   public async findById(sessionId: string): Promise<TaskSession | null> {
     const row = await this.db
-      .selectFrom("task_sessions")
+      .selectFrom("sessions")
       .selectAll()
       .where("id", "=", sessionId)
       .executeTakeFirst();
@@ -147,24 +241,26 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
 
   public async listByProviderAndProviderId(
     provider: SessionProvider,
-    providerId: string
+    providerId: string,
+    providerScope?: string
   ): Promise<readonly TaskSession[]> {
-    const rows = await this.db
-      .selectFrom("task_sessions")
+    let query = this.db
+      .selectFrom("sessions")
       .selectAll()
       .where("provider", "=", provider)
       .where("provider_id", "=", providerId)
-      .where("claimed_at", "is not", null)
-      .orderBy("created_at", "asc")
-      .orderBy("id", "asc")
-      .execute();
+      .where("claimed_at", "is not", null);
+    if (providerScope !== undefined) {
+      query = query.where("provider_scope", "=", providerScope);
+    }
+    const rows = await query.orderBy("created_at", "asc").orderBy("id", "asc").execute();
 
     return rows.map(toTaskSession);
   }
 
   public async listByTaskId(taskId: TaskId): Promise<readonly TaskSession[]> {
     const rows = await this.db
-      .selectFrom("task_sessions")
+      .selectFrom("sessions")
       .selectAll()
       .where("task_id", "=", taskId)
       .where("claimed_at", "is not", null)
@@ -173,6 +269,33 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
 
     return rows.map(toTaskSession);
   }
+}
+
+function toInsertRow(input: CreateSessionInput) {
+  const now = new Date();
+  const claimedAt = input.claimedAt === undefined ? now : input.claimedAt;
+  return {
+    action_id: input.actionId ?? null,
+    app_name: input.appName ?? null,
+    claimed_at: nullableIsoDate(claimedAt),
+    client_name: input.clientName ?? null,
+    created_at: now.toISOString(),
+    display_title: input.displayTitle ?? null,
+    id: randomUUID(),
+    machine_name: input.machineName ?? null,
+    metadata_json: serializeMetadata(input.metadata),
+    provider: input.provider,
+    provider_id: input.providerId ?? null,
+    provider_scope: input.providerScope ?? null,
+    source_url: input.sourceUrl === undefined ? safeSessionUrl(input.metadata?.["url"]) : input.sourceUrl,
+    task_id: input.taskId ?? null,
+    transcript_path: input.transcriptPath ?? null
+  };
+}
+
+/** True for SQLite/D1 unique-index violations, such as a duplicate session identity. */
+export function isUniqueConstraintError(error: unknown): boolean {
+  return error instanceof Error && /UNIQUE constraint failed/iu.test(error.message);
 }
 
 function contextValues(input: SessionContext) {
@@ -200,6 +323,7 @@ function toTaskSession(row: TaskSessionRow): TaskSession {
     sourceUrl: safeSessionUrl(row.source_url),
     provider: row.provider,
     providerId: row.provider_id,
+    providerScope: row.provider_scope,
     taskId: row.task_id,
     transcriptPath: row.transcript_path
   };

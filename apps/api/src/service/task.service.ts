@@ -14,12 +14,13 @@ import type {
 } from "../domain/task-pull-request.js";
 import type {
   ClaimTaskSessionInput,
-  CreateTaskSessionInput,
+  CreateSessionInput,
   SessionContext,
   SessionProvider,
   TaskSession,
   TaskSessionMetadata
 } from "../domain/task-session.js";
+import { resolveSessionSourceIdentity } from "../domain/task-session.js";
 import type { TaskActionPromptValues } from "../domain/task-action-prompt-values.js";
 import {
   resolveWorkingPathForPrompt,
@@ -35,7 +36,10 @@ import type {
 } from "../domain/task.js";
 import type { TaskArtifactRepository } from "../repository/task-artifact.repository.js";
 import type { TaskPullRequestRepository } from "../repository/task-pull-request.repository.js";
-import type { TaskSessionRepository } from "../repository/task-session.repository.js";
+import {
+  isUniqueConstraintError,
+  type TaskSessionRepository
+} from "../repository/task-session.repository.js";
 import type { TaskTicketRepository } from "../repository/task-ticket.repository.js";
 import type { TaskActionRepository } from "../repository/task-action.repository.js";
 import {
@@ -49,6 +53,7 @@ import {
   TaskSessionProviderRegistry,
   type StartedTaskSession
 } from "./session-provider.js";
+import { registerSession } from "./session-registration.js";
 import { renderActionPrompt } from "./task-action-prompt.js";
 import { normalizeOptionalDirectoryPath } from "./working-directory.js";
 
@@ -139,18 +144,14 @@ export class TaskService {
     return pullRequest;
   }
 
-  public async addSession(
-    taskId: TaskId,
-    input: CreateTaskSessionInput
-  ): Promise<TaskSession> {
-    await this.requireTask(taskId);
+  public async addSession(input: CreateSessionInput): Promise<TaskSession> {
+    if (input.taskId != null) {
+      await this.requireTask(input.taskId);
+    }
     if (input.actionId != null) {
       await this.requireEnabledAction(input.actionId);
     }
-    const session = await this.sessionProviders.enrichSession(
-      await this.sessions.createForTask(taskId, input)
-    );
-    return session;
+    return this.sessionProviders.enrichSession(await registerSession(this.sessions, input));
   }
 
   public async renderSessionPrompt(
@@ -241,9 +242,9 @@ export class TaskService {
     input: ClaimTaskSessionRequestInput
   ): Promise<ClaimTaskSessionResult> {
     const claimInput = await this.sessionProviders.prepareClaimInput(
-      normalizeClaimSessionInput(input)
+      await this.resolveClaimIdentity(sessionId, normalizeClaimSessionInput(input))
     );
-    const claimedSession = await this.sessions.claim(sessionId, claimInput);
+    const claimedSession = await this.claimWithIdentityGuard(sessionId, claimInput);
     const session =
       claimedSession == null
         ? null
@@ -471,10 +472,11 @@ export class TaskService {
 
   public async findSessionsByProvider(
     provider: SessionProvider,
-    providerId: string
+    providerId: string,
+    providerScope?: string
   ): Promise<readonly TaskSession[]> {
     return this.sessionProviders.enrichSessions(
-      await this.sessions.listByProviderAndProviderId(provider, providerId)
+      await this.sessions.listByProviderAndProviderId(provider, providerId, providerScope)
     );
   }
 
@@ -568,7 +570,75 @@ export class TaskService {
     }
   }
 
+  /**
+   * Fills the provider scope from a T3 deep link and rejects a source identity
+   * that another session already owns.
+   */
+  private async resolveClaimIdentity(
+    sessionId: string,
+    input: ClaimTaskSessionInput
+  ): Promise<ClaimTaskSessionInput> {
+    const existing = await this.sessions.findById(sessionId);
+    if (existing == null) {
+      return input;
+    }
+    if (existing.taskId == null) {
+      throw new BadRequestError(`Session ${sessionId} is not linked to a task`);
+    }
+    const provider = input.provider ?? existing.provider;
+    const identity = resolveSessionSourceIdentity({
+      provider,
+      providerId: input.providerId ?? existing.providerId,
+      providerScope: input.providerScope ?? existing.providerScope,
+      sourceUrl: input.sourceUrl ?? existing.sourceUrl
+    });
+    if (!identity.ok) {
+      throw new BadRequestError(identity.message);
+    }
+    if (identity.providerScope !== null && identity.providerId === null) {
+      throw new BadRequestError("providerScope requires providerId");
+    }
+    if (identity.providerScope !== null && identity.providerId !== null) {
+      const registered = await this.sessions.findByIdentity(
+        provider,
+        identity.providerScope,
+        identity.providerId
+      );
+      if (registered != null && registered.id !== sessionId) {
+        throw new ConflictError(
+          `Session ${provider}/${identity.providerScope}/${identity.providerId} is already registered as ${registered.id}`
+        );
+      }
+    }
+    return {
+      ...input,
+      ...(identity.providerId !== existing.providerId && identity.providerId !== null
+        ? { providerId: identity.providerId }
+        : {}),
+      ...(identity.providerScope !== existing.providerScope
+        ? { providerScope: identity.providerScope }
+        : {})
+    };
+  }
+
+  private async claimWithIdentityGuard(
+    sessionId: string,
+    input: ClaimTaskSessionInput
+  ): Promise<TaskSession | null> {
+    try {
+      return await this.sessions.claim(sessionId, input);
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictError(`Session ${sessionId} source identity is already registered`);
+      }
+      throw error;
+    }
+  }
+
   private async getTaskOverview(session: TaskSession): Promise<TaskOverview> {
+    if (session.taskId == null) {
+      throw new BadRequestError(`Session ${session.id} is not linked to a task`);
+    }
     const [task, resources, children] = await Promise.all([
       this.getTask(session.taskId),
       this.getResources(session.taskId),
@@ -697,6 +767,7 @@ function normalizeClaimSessionInput(
     ...(metadata !== undefined ? { metadata } : {}),
     ...(input.provider !== undefined ? { provider: input.provider } : {}),
     ...(input.providerId !== undefined ? { providerId: input.providerId } : {}),
+    ...(input.providerScope !== undefined ? { providerScope: input.providerScope } : {}),
     ...(input.transcriptPath !== undefined
       ? { transcriptPath: input.transcriptPath }
       : {})
@@ -722,7 +793,7 @@ function getExtraClaimMetadata(
 ): TaskSessionMetadata {
   const reservedKeys = new Set([
     "appName", "clientName", "displayTitle", "machineName", "metadata",
-    "provider", "providerId", "sourceUrl", "transcriptPath"
+    "provider", "providerId", "providerScope", "sourceUrl", "transcriptPath"
   ]);
   return Object.fromEntries(
     Object.entries(input).filter(([key]) => !reservedKeys.has(key))

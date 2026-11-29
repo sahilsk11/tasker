@@ -118,14 +118,17 @@ the Ultron Access service token. Tasker uses Cloudflare Access for API auth.
 
 1. Create a task with `POST /api/tasks` and a JSON body containing `title`
    and an optional `description`.
-2. Send `POST /api/tasks/<task-id>/sessions` with a `provider`, an optional
-   `providerId`, and optional `metadata`. Send the source app's actual ID as
-   `providerId`, a readable `displayTitle`, and any known provenance. For example:
+2. Send `POST /api/sessions` with a `provider`, an optional `taskId`, an
+   optional `providerId`, and optional `metadata`. Send the source app's actual
+   ID as `providerId`, a readable `displayTitle`, and any known provenance.
+   For example:
 
    ```json
    {
+     "taskId": "your-task-id",
      "provider": "t3",
      "providerId": "your-thread-id",
+     "providerScope": "your-environment-id",
      "displayTitle": "Review API design",
      "machineName": "Strucker",
      "clientName": "T3",
@@ -133,6 +136,21 @@ the Ultron Access service token. Tasker uses Cloudflare Access for API auth.
      "metadata": { "summary": "What we decided" }
    }
    ```
+
+   - `taskId` is optional. Without it the session is standalone
+     (`taskId: null`) and can still receive messages. A later registration
+     with a `taskId` links it; an omitted `taskId` never unlinks it.
+   - `providerScope` is the source environment, such as the T3 environment ID.
+     For `provider: "t3"` the scope and `providerId` are also read from a
+     `t3-thread://v2/<environment-id>/<thread-id>` `sourceUrl`; explicit values
+     that disagree with the link return `400`.
+   - Registering the same `provider` + `providerScope` + `providerId` again
+     returns the same session (`201` with `{ "session": ... }` on every call).
+     Other environments with the same `providerId` get their own session.
+   - `409` when the identity is already linked to a different task, or when
+     several legacy sessions share the same unscoped identity.
+   - `actionId` and `claimed: false` launch task actions and require `taskId`
+     (`400` otherwise).
 
 Leave unknown provenance unset. Use `appName` for a source such as Cloud
 Voice or Grokbot. The link can be an HTTPS conversation URL or a desktop
@@ -145,12 +163,12 @@ send those fields to `PATCH /api/tasks/<task-id>/sessions/<session-id>`.
 Routes below are mounted at `/api/...` on hosted Tasker (and at `/...` on the
 local Fastify API when `routePrefix` is unset).
 
-#### `GET /api/sessions?provider=<provider>&providerId=<providerId>`
+#### `GET /api/sessions?provider=<provider>&providerId=<providerId>[&providerScope=<scope>]`
 
 Resolve registered (claimed) sessions across all tasks by provider and provider ID.
 
-- Query params: `provider` and `providerId` (both required, non-empty; `400` if missing or blank).
-- Response (`200`): `{ "sessions": [ ... ] }` using the same session object shape as `GET /api/tasks/<task-id>/sessions` (including `id`, `taskId`, `provider`, `providerId`, provenance fields, `metadata`, `createdAt`, `claimedAt`). Returns `{ "sessions": [] }` when none match.
+- Query params: `provider` and `providerId` (both required, non-empty; `400` if missing or blank). `providerScope` optionally restricts the match to one environment.
+- Response (`200`): `{ "sessions": [ ... ] }` using the same session object shape as `GET /api/tasks/<task-id>/sessions` (including `id`, nullable `taskId`, `provider`, `providerId`, nullable `providerScope`, provenance fields, `metadata`, `createdAt`, `claimedAt`). Returns `{ "sessions": [] }` when none match.
 
 #### `GET /api/sessions/<session-id>/messages/head`
 

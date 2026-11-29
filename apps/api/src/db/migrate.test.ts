@@ -26,7 +26,7 @@ void test("migrations upgrade legacy sessions and remain idempotent", async () =
         .prepare(
           `
             SELECT action_id, provider_id, transcript_path, metadata_json, claimed_at
-            FROM task_sessions
+            FROM sessions
             ORDER BY id
           `
         )
@@ -120,7 +120,8 @@ void test("migrations upgrade legacy sessions and remain idempotent", async () =
         "000017_session_context",
         "000018_task_session_messages",
         "000019_task_sessions_provider_id_idx",
-        "000020_task_memory_search"
+        "000020_task_memory_search",
+        "000021_standalone_sessions"
       ]);
 
       const taskColumns = database
@@ -192,7 +193,8 @@ void test("memory search migration backfills sources and title dependency jobs",
   try {
     await mkdir(oldMigrationsDirectory);
     for (const filename of await readdir(migrationsDirectory)) {
-      if (filename.endsWith(".up.sql") && filename !== "000020_task_memory_search.up.sql") {
+      if (filename.endsWith(".up.sql") && filename !== "000020_task_memory_search.up.sql" &&
+        filename !== "000021_standalone_sessions.up.sql") {
         await copyFile(
           join(migrationsDirectory, filename),
           join(oldMigrationsDirectory, filename)
@@ -366,7 +368,7 @@ void test("migrations rename legacy investigate session action to scope", async 
 
     const migrated = new SqliteDatabase(databasePath);
     try {
-      assert.deepEqual(migrated.prepare("SELECT action_id FROM task_sessions").all(), [
+      assert.deepEqual(migrated.prepare("SELECT action_id FROM sessions").all(), [
         {
           action_id: "scope"
         }
@@ -422,8 +424,12 @@ void test("migrations drop legacy task action table", async () => {
           id text PRIMARY KEY,
           task_id text NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
           provider text NOT NULL DEFAULT 'codex',
+          created_at text NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          action_id text,
           provider_id text,
-          metadata_json text
+          transcript_path text,
+          metadata_json text,
+          claimed_at text
         );
         INSERT INTO tasks (id, title, state) VALUES ('legacy-task', 'Legacy task', 'planning');
         INSERT INTO task_sessions (id, task_id, metadata_json)
@@ -467,7 +473,7 @@ void test("migrations drop legacy task action table", async () => {
     try {
       assert.equal(tableExists(migrated, "task_actions"), false);
       assert.deepEqual(
-        migrated.prepare("SELECT id, task_id, source_url FROM task_sessions").all(),
+        migrated.prepare("SELECT id, task_id, source_url FROM sessions").all(),
         [{ id: "legacy-session", task_id: "legacy-task", source_url: "https://example.com/session" }]
       );
     } finally {
@@ -623,14 +629,14 @@ void test("task session messages migration enforces constraints, cascade delete,
       database
         .prepare(
           `
-            INSERT INTO task_sessions (id, task_id, provider, created_at)
+            INSERT INTO sessions (id, task_id, provider, created_at)
             VALUES (?, ?, ?, ?)
           `
         )
         .run("session-1", "task-1", "codex", "2026-01-01T00:00:00.000Z");
 
       const insertMessage = database.prepare(`
-        INSERT INTO task_session_messages (
+        INSERT INTO session_messages (
           id,
           session_id,
           external_id,
@@ -693,12 +699,16 @@ void test("task session messages migration enforces constraints, cascade delete,
         );
       }, /FOREIGN KEY constraint failed/u);
 
-      database.prepare("DELETE FROM task_sessions WHERE id = ?").run("session-1");
+      database.prepare("DELETE FROM sessions WHERE id = ?").run("session-1");
       assert.deepEqual(
-        database.prepare("SELECT id FROM task_session_messages").all(),
+        database.prepare("SELECT id FROM session_messages").all(),
         []
       );
 
+      database.exec(
+        readFileSync(join(migrationsDirectory, "000021_standalone_sessions.down.sql"), "utf8")
+      );
+      assert.equal(tableExists(database, "session_messages"), false);
       database.exec(
         readFileSync(
           join(migrationsDirectory, "000018_task_session_messages.down.sql"),

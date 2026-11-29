@@ -33,7 +33,8 @@ for (const task of tasks) {
   taskIds[task.label] = taskId;
 
   for (const session of task.sessions) {
-    const sessionResponse = await request(`/tasks/${encodeURIComponent(taskId)}/sessions`, "POST", {
+    const sessionResponse = await request("/sessions", "POST", {
+      taskId,
       clientName: "Search Evaluation",
       displayTitle: session.title,
       provider: "search-evaluation-fixture",

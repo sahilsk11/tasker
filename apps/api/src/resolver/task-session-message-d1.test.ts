@@ -5,7 +5,7 @@ import type {
 } from "@cloudflare/workers-types";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,19 +30,9 @@ void test("Cloudflare Worker D1 path chunks within 100 params and preserves atom
   sqlite.pragma("foreign_keys = ON");
 
   try {
-    sqlite.exec(readFileSync(join(d1MigrationsDirectory, "0001_baseline.sql"), "utf8"));
-    sqlite.exec(
-      readFileSync(join(d1MigrationsDirectory, "0002_session_context.sql"), "utf8")
-    );
-    sqlite.exec(
-      readFileSync(join(d1MigrationsDirectory, "0003_task_session_messages.sql"), "utf8")
-    );
-    sqlite.exec(
-      readFileSync(
-        join(d1MigrationsDirectory, "0004_task_sessions_provider_id_idx.sql"),
-        "utf8"
-      )
-    );
+    for (const migration of readdirSync(d1MigrationsDirectory).filter((name) => name.endsWith(".sql")).sort()) {
+      sqlite.exec(readFileSync(join(d1MigrationsDirectory, migration), "utf8"));
+    }
 
     const { d1, getBatchCount, getMaxParamsSeen } = createStrictD1Adapter(sqlite);
     const env = {
@@ -66,8 +56,8 @@ void test("Cloudflare Worker D1 path chunks within 100 params and preserves atom
     }).task.id;
 
     const sessionResponse = await cloudflareApp.fetch(
-      new Request(`https://tasker.example/api/tasks/${taskId}/sessions`, {
-        body: JSON.stringify({ provider: "codex" }),
+      new Request("https://tasker.example/api/sessions", {
+        body: JSON.stringify({ provider: "codex", taskId }),
         headers: { "content-type": "application/json" },
         method: "POST"
       }),
@@ -210,8 +200,13 @@ void test("Cloudflare Worker D1 path chunks within 100 params and preserves atom
     }).task.id;
 
     const t3Session1Response = await cloudflareApp.fetch(
-      new Request(`https://tasker.example/api/tasks/${taskId}/sessions`, {
-        body: JSON.stringify({ provider: "t3", providerId: "d1-thread-1" }),
+      new Request("https://tasker.example/api/sessions", {
+        body: JSON.stringify({
+          provider: "t3",
+          providerId: "d1-thread-1",
+          providerScope: "env-a",
+          taskId
+        }),
         headers: { "content-type": "application/json" },
         method: "POST"
       }),
@@ -236,8 +231,13 @@ void test("Cloudflare Worker D1 path chunks within 100 params and preserves atom
     );
 
     const t3Session2Response = await cloudflareApp.fetch(
-      new Request(`https://tasker.example/api/tasks/${secondTaskId}/sessions`, {
-        body: JSON.stringify({ provider: "t3", providerId: "d1-thread-1" }),
+      new Request("https://tasker.example/api/sessions", {
+        body: JSON.stringify({
+          provider: "t3",
+          providerId: "d1-thread-1",
+          providerScope: "env-b",
+          taskId: secondTaskId
+        }),
         headers: { "content-type": "application/json" },
         method: "POST"
       }),

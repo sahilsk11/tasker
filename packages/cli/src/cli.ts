@@ -79,7 +79,6 @@ export async function runCli(
             formatSession(
               "Task session created",
               await taskService.addSession(
-                command.taskId,
                 parseCreateSessionInput(createSessionRequest(command))
               )
             )
@@ -144,6 +143,7 @@ function createSessionRequest(
     ...(command.metadata !== undefined ? { metadata: command.metadata } : {}),
     provider: command.provider,
     ...(command.providerId !== undefined ? { providerId: command.providerId } : {}),
+    taskId: command.taskId,
     ...(command.transcriptPath !== undefined
       ? { transcriptPath: command.transcriptPath }
       : {})

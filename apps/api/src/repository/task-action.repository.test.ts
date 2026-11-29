@@ -96,11 +96,12 @@ void test("session prompt endpoint renders catalog templates", async () => {
     const sessionResponse = await app.inject({
       method: "POST",
       payload: {
+        taskId: task.id,
         actionId: "scope",
         claimed: false,
         provider: "codex"
       },
-      url: `/tasks/${task.id}/sessions`
+      url: "/sessions"
     });
     assert.equal(sessionResponse.statusCode, 201);
     const created = JSON.parse(sessionResponse.body) as {
@@ -160,11 +161,12 @@ void test("session prompt endpoint renders catalog templates", async () => {
     const ignoreSkillsSessionResponse = await app.inject({
       method: "POST",
       payload: {
+        taskId: task.id,
         actionId: "ignore_skills_probe",
         claimed: false,
         provider: "codex"
       },
-      url: `/tasks/${task.id}/sessions`
+      url: "/sessions"
     });
     assert.equal(ignoreSkillsSessionResponse.statusCode, 201);
     const ignoreSkillsSession = JSON.parse(ignoreSkillsSessionResponse.body) as {
@@ -216,11 +218,12 @@ void test("session create rejects unknown action ids", async () => {
     const sessionResponse = await app.inject({
       method: "POST",
       payload: {
+        taskId: task.id,
         actionId: "not-a-real-action",
         claimed: false,
         provider: "codex"
       },
-      url: `/tasks/${task.id}/sessions`
+      url: "/sessions"
     });
 
     assert.equal(sessionResponse.statusCode, 400);

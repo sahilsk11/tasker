@@ -276,8 +276,9 @@ void test("runCli returns plain API errors for already-claimed sessions", async 
         parentTaskId: null,
         title: "Task title"
       });
-      const session = await runtime.services.task.addSession(task.id, {
+      const session = await runtime.services.task.addSession({
         provider: "codex",
+        taskId: task.id,
         providerId: "thread-1"
       });
       return { session };

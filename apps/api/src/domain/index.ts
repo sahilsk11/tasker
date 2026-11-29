@@ -12,7 +12,7 @@ export type {
 } from "./task-pull-request.js";
 export type {
   ClaimTaskSessionInput,
-  CreateTaskSessionInput,
+  CreateSessionInput,
   SessionProvider,
   TaskSession,
   TaskSessionId

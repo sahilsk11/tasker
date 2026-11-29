@@ -455,8 +455,8 @@ async function createSessionTestContext(prefix: string) {
 
   const sessionResponse = await app.inject({
     method: "POST",
-    payload: { provider: "codex" },
-    url: `/tasks/${taskId}/sessions`
+    payload: { provider: "codex", taskId },
+    url: "/sessions"
   });
   assert.equal(sessionResponse.statusCode, 201);
   const sessionId = (readJson(sessionResponse.body) as {

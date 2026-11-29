@@ -46,7 +46,7 @@ is ignored by Git. `seed.mjs` refuses non-loopback URLs and non-empty databases.
 It uses the existing local routes:
 
 1. `POST /tasks` with `{ "title": ... }`
-2. `POST /tasks/:taskId/sessions` with the fixture provider and display title
+2. `POST /sessions` with the task ID, the fixture provider and display title
 3. `POST /sessions/:sessionId/messages` with ordered user/assistant messages
 
 The public API also mounts these routes below `/api` on the hosted Worker, but

@@ -39,11 +39,12 @@ void test("external task sessions can be claimed with flexible metadata", async 
     const createSessionResponse = await app.inject({
       method: "POST",
       payload: {
+        taskId: task.id,
         actionId: "scope",
         claimed: false,
         provider: "codex"
       },
-      url: `/tasks/${task.id}/sessions`
+      url: "/sessions"
     });
     assert.equal(createSessionResponse.statusCode, 201);
     const createdSession = (readJson(createSessionResponse.body) as {

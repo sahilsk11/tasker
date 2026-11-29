@@ -46,6 +46,7 @@ void test("Kanna sessions use the latest local chat title when available", async
       metadata: null,
       provider: "kanna",
       providerId: "chat-1",
+      providerScope: null,
       taskId: "task-1",
       transcriptPath: null
     });

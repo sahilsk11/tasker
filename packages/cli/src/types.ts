@@ -22,7 +22,8 @@ export type ApiTaskSession = {
   readonly metadata: Record<string, unknown> | null;
   readonly provider: string;
   readonly providerId: string | null;
-  readonly taskId: string;
+  readonly providerScope: string | null;
+  readonly taskId: string | null;
   readonly transcriptPath: string | null;
 };
 

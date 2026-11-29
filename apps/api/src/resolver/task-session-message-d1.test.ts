@@ -66,8 +66,8 @@ void test("Cloudflare Worker D1 path chunks within 100 params and preserves atom
     }).task.id;
 
     const sessionResponse = await cloudflareApp.fetch(
-      new Request(`https://tasker.example/api/tasks/${taskId}/sessions`, {
-        body: JSON.stringify({ provider: "codex" }),
+      new Request("https://tasker.example/api/sessions", {
+        body: JSON.stringify({ provider: "codex", taskId }),
         headers: { "content-type": "application/json" },
         method: "POST"
       }),
@@ -210,8 +210,13 @@ void test("Cloudflare Worker D1 path chunks within 100 params and preserves atom
     }).task.id;
 
     const t3Session1Response = await cloudflareApp.fetch(
-      new Request(`https://tasker.example/api/tasks/${taskId}/sessions`, {
-        body: JSON.stringify({ provider: "t3", providerId: "d1-thread-1" }),
+      new Request("https://tasker.example/api/sessions", {
+        body: JSON.stringify({
+          provider: "t3",
+          providerId: "d1-thread-1",
+          providerScope: "env-a",
+          taskId
+        }),
         headers: { "content-type": "application/json" },
         method: "POST"
       }),
@@ -236,8 +241,13 @@ void test("Cloudflare Worker D1 path chunks within 100 params and preserves atom
     );
 
     const t3Session2Response = await cloudflareApp.fetch(
-      new Request(`https://tasker.example/api/tasks/${secondTaskId}/sessions`, {
-        body: JSON.stringify({ provider: "t3", providerId: "d1-thread-1" }),
+      new Request("https://tasker.example/api/sessions", {
+        body: JSON.stringify({
+          provider: "t3",
+          providerId: "d1-thread-1",
+          providerScope: "env-b",
+          taskId: secondTaskId
+        }),
         headers: { "content-type": "application/json" },
         method: "POST"
       }),

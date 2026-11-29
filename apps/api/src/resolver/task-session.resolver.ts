@@ -34,21 +34,20 @@ export function registerTaskSessionResolver(
   taskService: TaskService
 ): void {
   server.get("/sessions", async (request) => {
-    const { provider, providerId } = parseLookupSessionsQuery(request.query);
+    const { provider, providerId, providerScope } = parseLookupSessionsQuery(request.query);
     return {
-      sessions: await taskService.findSessionsByProvider(provider, providerId)
+      sessions: await taskService.findSessionsByProvider(provider, providerId, providerScope)
     };
+  });
+
+  server.post("/sessions", async (request, reply) => {
+    const session = await taskService.addSession(parseCreateSessionInput(request.body));
+    return reply.code(201).send({ session });
   });
 
   server.get("/tasks/:id/sessions", async (request) => {
     const { id } = taskIdParamsSchema.parse(request.params);
     return { sessions: await taskService.listSessions(id) };
-  });
-
-  server.post("/tasks/:id/sessions", async (request, reply) => {
-    const { id } = taskIdParamsSchema.parse(request.params);
-    const session = await taskService.addSession(id, parseCreateSessionInput(request.body));
-    return reply.code(201).send({ session });
   });
 
   server.patch("/tasks/:id/sessions/:sessionId", async (request) => {

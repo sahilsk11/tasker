@@ -138,7 +138,7 @@ function getResourcesForBundle(bundle: TaskBundle): readonly Resource[] {
         {
           href: getSessionHref(session.sourceUrl),
           id: session.id,
-          taskId: session.taskId
+          taskId: session.taskId ?? bundle.task.id
         }
       )
     ),

@@ -227,22 +227,23 @@ api.get("/tasks/:id/resources", async (c) => c.json({
 api.get("/tasks/:id/sessions", async (c) => c.json({
   sessions: await c.var.tasks.listSessions(c.req.param("id"))
 }));
-api.post("/tasks/:id/sessions", async (c) => c.json({
-  session: await c.var.tasks.addSession(c.req.param("id"), parseCreateSessionInput(await readJson(c.req)))
-}, 201));
 api.patch("/tasks/:id/sessions/:sessionId", async (c) => c.json({
   session: await c.var.tasks.updateSessionContext(c.req.param("id"), c.req.param("sessionId"),
     parseSessionContext(await readJson(c.req)))
 }));
 api.get("/sessions", async (c) => {
-  const { provider, providerId } = parseLookupSessionsQuery({
+  const { provider, providerId, providerScope } = parseLookupSessionsQuery({
     provider: c.req.query("provider"),
-    providerId: c.req.query("providerId")
+    providerId: c.req.query("providerId"),
+    providerScope: c.req.query("providerScope")
   });
   return c.json({
-    sessions: await c.var.tasks.findSessionsByProvider(provider, providerId)
+    sessions: await c.var.tasks.findSessionsByProvider(provider, providerId, providerScope)
   });
 });
+api.post("/sessions", async (c) => c.json({
+  session: await c.var.tasks.addSession(parseCreateSessionInput(await readJson(c.req)))
+}, 201));
 api.post("/sessions/:id/claim", async (c) =>
   c.json(await c.var.tasks.claimSession(c.req.param("id"), parseClaimSessionInput(await readJson(c.req))))
 );

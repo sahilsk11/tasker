@@ -33,6 +33,7 @@ void test("task service merges flexible claim metadata before claiming a session
         claimInput = input;
         return Promise.resolve(session);
       },
+      findById: () => Promise.resolve(session),
       listByTaskId: () => Promise.resolve([session])
     } as unknown as TaskSessionRepository,
     {
@@ -96,6 +97,7 @@ function createSession(taskId: string): TaskSession {
     metadata: null,
     provider: "codex",
     providerId: "provider-1",
+    providerScope: null,
     taskId,
     transcriptPath: null
   };

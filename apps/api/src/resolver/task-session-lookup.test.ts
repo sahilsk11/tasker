@@ -51,17 +51,20 @@ void test("GET /sessions resolves 0, 1, and 2 sessions across tasks and matches 
     });
     const sessionB1 = await createSession(app, taskOneId, {
       provider: "t3",
-      providerId: "thread-shared"
+      providerId: "thread-shared",
+      providerScope: "env-a"
     });
     const sessionB2 = await createSession(app, taskTwoId, {
       provider: "t3",
-      providerId: "thread-shared"
+      providerId: "thread-shared",
+      providerScope: "env-b"
     });
     // Unclaimed sessions should not be returned, matching GET /tasks/:id/sessions.
     await createSession(app, taskTwoId, {
       claimed: false,
       provider: "t3",
-      providerId: "thread-alpha"
+      providerId: "thread-alpha",
+      providerScope: "env-c"
     });
 
     // 1 match: matches exact row shape from GET /tasks/:id/sessions.
@@ -186,8 +189,8 @@ async function createSession(
 ): Promise<SessionResponseRow> {
   const response = await app.inject({
     method: "POST",
-    payload,
-    url: `/tasks/${taskId}/sessions`
+    payload: { ...payload, taskId },
+    url: "/sessions"
   });
   assert.equal(response.statusCode, 201);
   return (readJson(response.body) as { readonly session: SessionResponseRow }).session;

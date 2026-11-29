@@ -22,16 +22,19 @@ export type TaskSession = Required<SessionContext> & {
   readonly metadata: TaskSessionMetadata | null;
   readonly provider: SessionProvider;
   readonly providerId: string | null;
-  readonly taskId: TaskId;
+  readonly providerScope: string | null;
+  readonly taskId: TaskId | null;
   readonly transcriptPath: string | null;
 };
 
-export type CreateTaskSessionInput = SessionContext & {
+export type CreateSessionInput = SessionContext & {
   readonly actionId?: string | null;
   readonly claimedAt?: Date | null;
   readonly metadata?: TaskSessionMetadata | null;
   readonly provider: SessionProvider;
   readonly providerId?: string | null;
+  readonly providerScope?: string | null;
+  readonly taskId?: TaskId | null;
   readonly transcriptPath?: string | null;
 };
 
@@ -39,8 +42,68 @@ export type ClaimTaskSessionInput = SessionContext & {
   readonly metadata?: TaskSessionMetadata | null;
   readonly provider?: SessionProvider | null;
   readonly providerId?: string | null;
+  readonly providerScope?: string | null;
   readonly transcriptPath?: string | null;
 };
+
+export const t3SessionProvider: SessionProvider = "t3";
+
+export type SessionSourceIdentity = {
+  readonly providerId: string | null;
+  readonly providerScope: string | null;
+};
+
+export type ResolvedSessionSourceIdentity =
+  | ({ readonly ok: true } & SessionSourceIdentity)
+  | { readonly message: string; readonly ok: false };
+
+/** Reads `t3-thread://v2/<environmentId>/<threadId>` into its source identity. */
+export function parseT3ThreadLink(value: string | null | undefined): {
+  readonly environmentId: string;
+  readonly threadId: string;
+} | null {
+  const url = value == null ? null : URL.parse(value);
+  if (url?.protocol !== "t3-thread:" || url.host !== "v2") {
+    return null;
+  }
+  const [environmentId, threadId, ...rest] = url.pathname.slice(1).split("/");
+  if (environmentId === undefined || threadId === undefined || rest.length > 0) {
+    return null;
+  }
+  try {
+    return {
+      environmentId: decodeURIComponent(environmentId),
+      threadId: decodeURIComponent(threadId)
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Combines explicit source identity with a T3 deep link. The link supplies
+ * whichever part is missing and must agree with the parts that are present.
+ */
+export function resolveSessionSourceIdentity(input: {
+  readonly provider: SessionProvider;
+  readonly providerId?: string | null | undefined;
+  readonly providerScope?: string | null | undefined;
+  readonly sourceUrl?: string | null | undefined;
+}): ResolvedSessionSourceIdentity {
+  const providerId = input.providerId ?? null;
+  const providerScope = input.providerScope ?? null;
+  const link = input.provider === t3SessionProvider ? parseT3ThreadLink(input.sourceUrl) : null;
+  if (link == null) {
+    return { ok: true, providerId, providerScope };
+  }
+  if (providerScope !== null && providerScope !== link.environmentId) {
+    return { ok: false, message: "providerScope does not match the T3 sourceUrl environment" };
+  }
+  if (providerId !== null && providerId !== link.threadId) {
+    return { ok: false, message: "providerId does not match the T3 sourceUrl thread" };
+  }
+  return { ok: true, providerId: link.threadId, providerScope: link.environmentId };
+}
 
 export function safeSessionUrl(value: unknown): string | null {
   if (typeof value !== "string") {

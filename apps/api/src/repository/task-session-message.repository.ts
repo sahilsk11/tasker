@@ -110,7 +110,7 @@ export class SqliteTaskSessionMessageRepository
       );
 
       for (const chunk of chunkRowsForInsert(rowsToInsert)) {
-        await trx.insertInto("task_session_messages").values(chunk).execute();
+        await trx.insertInto("session_messages").values(chunk).execute();
       }
 
       const total = await countBySession(trx, sessionId);
@@ -127,7 +127,7 @@ export class SqliteTaskSessionMessageRepository
     const [count, latestRow] = await Promise.all([
       countBySession(this.db, sessionId),
       this.db
-        .selectFrom("task_session_messages")
+        .selectFrom("session_messages")
         .select(["external_id", "ordinal"])
         .where("session_id", "=", sessionId)
         .orderBy("ordinal", "desc")
@@ -157,7 +157,7 @@ export class SqliteTaskSessionMessageRepository
   ): Promise<TaskSessionMessagesPage> {
     const limit = options.limit ?? DEFAULT_SESSION_MESSAGES_LIMIT;
     let query = this.db
-      .selectFrom("task_session_messages")
+      .selectFrom("session_messages")
       .selectAll()
       .where("session_id", "=", sessionId);
 
@@ -262,10 +262,10 @@ export class SqliteTaskSessionMessageRepository
       toInsertRow(sessionId, message, now)
     );
     const compiledInserts = chunkRowsForInsert(rowsToInsert).map((chunk) =>
-      this.db.insertInto("task_session_messages").values(chunk).compile()
+      this.db.insertInto("session_messages").values(chunk).compile()
     );
     const compiledCount = this.db
-      .selectFrom("task_session_messages")
+      .selectFrom("session_messages")
       .select((eb) => eb.fn.countAll<number | string>().as("count"))
       .where("session_id", "=", sessionId)
       .compile();
@@ -292,7 +292,7 @@ async function findExistingHashes(
   for (let offset = 0; offset < externalIds.length; offset += D1_LOOKUP_CHUNK_SIZE) {
     const chunk = externalIds.slice(offset, offset + D1_LOOKUP_CHUNK_SIZE);
     const rows = await executor
-      .selectFrom("task_session_messages")
+      .selectFrom("session_messages")
       .select(["content_hash", "external_id"])
       .where("session_id", "=", sessionId)
       .where("external_id", "in", chunk)
@@ -311,7 +311,7 @@ async function countBySession(
   sessionId: TaskSessionId
 ): Promise<number> {
   const row = await executor
-    .selectFrom("task_session_messages")
+    .selectFrom("session_messages")
     .select((eb) => eb.fn.countAll<number | string>().as("count"))
     .where("session_id", "=", sessionId)
     .executeTakeFirstOrThrow();

@@ -1,4 +1,5 @@
 import { Link } from "react-router";
+import { getSessionHref } from "@/lib/session-source-url";
 import type {
   TaskMemorySearchResponse,
   TaskMemorySearchResult
@@ -78,9 +79,11 @@ function SearchResultCard({
   readonly result: TaskMemorySearchResult;
 }): React.JSX.Element {
   const taskContextId = result.parentTaskId ?? result.taskId;
-  const taskHref = `/?parentTask=${encodeURIComponent(taskContextId)}`;
-  const sourceHref = toSafeHttpUrl(result.sessionSourceUrl);
-  const title = result.sessionTitle ?? result.taskTitle;
+  const taskHref = taskContextId == null
+    ? null
+    : `/?parentTask=${encodeURIComponent(taskContextId)}`;
+  const sourceHref = toSafeHttpUrl(getSessionHref(result.sessionSourceUrl));
+  const title = result.sessionTitle ?? result.taskTitle ?? "Untitled conversation";
   const sourceLabel =
     result.sourceType === "task_title"
       ? "Task title"
@@ -99,7 +102,7 @@ function SearchResultCard({
             {title}
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Task: {result.taskTitle}
+            {result.taskTitle == null ? "Standalone conversation" : `Task: ${result.taskTitle}`}
             {result.sessionId == null ? null : (
               <> · Session {result.sessionId.slice(0, 8)}</>
             )}
@@ -116,12 +119,12 @@ function SearchResultCard({
               Open source session
             </a>
           )}
-          <Link
+          {taskHref == null ? null : <Link
             className="text-primary underline-offset-4 hover:underline"
             to={taskHref}
           >
             Open task
-          </Link>
+          </Link>}
         </div>
       </div>
       <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-foreground/90">

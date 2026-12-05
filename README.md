@@ -225,6 +225,17 @@ results with a passage, source type, message role/ordinal when applicable, and
 session provenance. Artifacts are not indexed. `GET /search/status` (hosted:
 `/api/search/status`) reports indexed documents and pending indexing jobs.
 
+Conversations are indexed whether or not they belong to a task. Standalone
+results have `taskId`, `taskTitle`, and `parentTaskId` set to `null`; session
+identity, matching passages, and source links are still returned. Linking,
+unlinking, and renaming a conversation reindexes its context without copying
+its messages. The UI shows task navigation only when a task exists.
+
+SQLite migration 000022 / D1 migration 0007 queues titles and messages already
+saved in standalone sessions. Existing linked search documents, vector IDs,
+and pending jobs are preserved. The regular bounded background worker drains
+the backfill; deploying does not synchronously embed the whole archive.
+
 The local API uses SQLite FTS5 plus `sqlite-vec` and the
 `Xenova/bge-small-en-v1.5` model. The model is downloaded and cached on first
 use; embeddings stay local. The hosted Worker uses Cloudflare Workers AI

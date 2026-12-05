@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import SqliteDatabase from "better-sqlite3";
 import { migrate } from "./migrate.js";
+import { MEMORY_SEARCH_SEED, MEMORY_SEARCH_UPGRADE_STEPS } from "./standalone-memory-search-scenario.js";
 import {
   DUPLICATE_SCOPED_IDENTITY,
   LEGACY_SEED,
@@ -28,6 +29,7 @@ void test("SQLite downgrade refuses to discard standalone conversations", async 
   try {
     migrate({ databasePath, migrationsDirectory });
     const sql = await readFile(join(migrationsDirectory, "000021_standalone_sessions.down.sql"), "utf8");
+    const rollbackSearch = await readFile(join(migrationsDirectory, "000022_standalone_memory_search.down.sql"), "utf8");
     const database = new SqliteDatabase(databasePath);
     try {
       database.pragma("foreign_keys = ON");
@@ -42,6 +44,7 @@ void test("SQLite downgrade refuses to discard standalone conversations", async 
       assert.deepEqual(database.prepare("SELECT text FROM session_messages").all(), [{ text: "Keep this" }]);
 
       database.exec("UPDATE sessions SET task_id = 'task' WHERE id = 'standalone'");
+      database.exec(rollbackSearch);
       rollback();
       assert.deepEqual(database.prepare("SELECT text FROM task_session_messages").all(), [{ text: "Keep this" }]);
       assert.deepEqual(database.pragma("foreign_key_check"), []);
@@ -61,7 +64,7 @@ void test("SQLite upgrade preserves linked sessions and guards standalone sessio
   try {
     await mkdir(previousDirectory);
     for (const filename of await readdir(migrationsDirectory)) {
-      if (filename.endsWith(".up.sql") && filename !== SQLITE_MIGRATION) {
+      if (filename.endsWith(".up.sql") && filename < SQLITE_MIGRATION) {
         await copyFile(join(migrationsDirectory, filename), join(previousDirectory, filename));
       }
     }
@@ -78,8 +81,9 @@ void test("SQLite upgrade preserves linked sessions and guards standalone sessio
     }
 
     // The runner applies the migration in one transaction with foreign keys ON.
-    migrate({ databasePath, migrationsDirectory });
-    migrate({ databasePath, migrationsDirectory });
+    await copyFile(join(migrationsDirectory, SQLITE_MIGRATION), join(previousDirectory, SQLITE_MIGRATION));
+    migrate({ databasePath, migrationsDirectory: previousDirectory });
+    migrate({ databasePath, migrationsDirectory: previousDirectory });
 
     const database = new SqliteDatabase(databasePath);
     database.pragma("foreign_keys = ON");
@@ -111,7 +115,7 @@ void test("SQLite upgrade preserves linked sessions and guards standalone sessio
   }
 });
 
-void test("local D1 upgrade preserves linked sessions and guards standalone sessions", { timeout: 180_000 }, async () => {
+void test("local D1 upgrades preserve linked sessions and index standalone history", { timeout: 180_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), "tasker-standalone-sessions-d1-"));
   const migrationsDir = join(dir, "migrations");
   const persistTo = join(dir, "state");
@@ -159,7 +163,7 @@ void test("local D1 upgrade preserves linked sessions and guards standalone sess
       ].join("\n")
     );
     for (const filename of await readdir(d1MigrationsDirectory)) {
-      if (filename !== D1_MIGRATION) {
+      if (filename < D1_MIGRATION) {
         await copyFile(join(d1MigrationsDirectory, filename), join(migrationsDir, filename));
       }
     }
@@ -196,6 +200,23 @@ void test("local D1 upgrade preserves linked sessions and guards standalone sess
           "UNIQUE constraint failed"
         )
     );
+
+    execute(MEMORY_SEARCH_SEED);
+    const searchMigration = "0007_standalone_memory_search.sql";
+    await copyFile(join(d1MigrationsDirectory, searchMigration), join(migrationsDir, searchMigration));
+    wrangler("d1", "migrations", "apply", "tasker");
+    wrangler("d1", "migrations", "apply", "tasker");
+    const searchStatements: string[] = [];
+    const searchQueryIndexes = MEMORY_SEARCH_UPGRADE_STEPS.map((step) => {
+      searchStatements.push(...(step.exec ?? []));
+      return searchStatements.push(step.query) - 1;
+    });
+    const searchResults = execute(searchStatements);
+    MEMORY_SEARCH_UPGRADE_STEPS.forEach((step, index) => {
+      const queryIndex = searchQueryIndexes[index];
+      assert.ok(queryIndex != null);
+      assert.deepEqual(searchResults[queryIndex]?.results, step.expect, step.name);
+    });
   } finally {
     await rm(dir, { force: true, recursive: true });
   }

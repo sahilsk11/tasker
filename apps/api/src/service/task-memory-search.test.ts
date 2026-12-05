@@ -251,6 +251,24 @@ void test("semantic provider failure is reported as lexical-only", async () => {
   assert.equal(response.results.length, 1);
 });
 
+void test("standalone sessions have independent identities and do not share a task result cap", async () => {
+  const candidates = Array.from({ length: 8 }, (_, index) => candidate({
+    sessionId: `standalone-${String(index)}`,
+    sessionTitle: `Conversation ${String(index)}`,
+    taskId: null,
+    taskTitle: null,
+    vectorId: `standalone-vector-${String(index)}`
+  }));
+  const service = new TaskMemorySearchService(
+    repository({ lexicalSearch: () => candidates }),
+    embeddings()
+  );
+  const response = await service.search({ limit: 10, query: "conversation" });
+  assert.equal(response.results.length, 8);
+  assert.equal(new Set(response.results.map((r) => r.sessionId)).size, 8);
+  assert.ok(response.results.every((r) => r.taskId === null && r.taskTitle === null));
+});
+
 function repository(
   overrides: Partial<TaskMemorySearchRepository> = {}
 ): TaskMemorySearchRepository {

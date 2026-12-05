@@ -30,8 +30,8 @@ type CandidateRow = {
   session_title: string | null;
   semantic_similarity: number | null;
   source_type: TaskMemorySearchSourceType;
-  task_id: string;
-  task_title: string;
+  task_id: string | null;
+  task_title: string | null;
   title: string;
   vector_id: string;
 };
@@ -45,9 +45,11 @@ type TaskSourceRow = {
   task_title: string;
 };
 
-type SessionSourceRow = TaskSourceRow & {
+type SessionSourceRow = {
   session_id: string;
   session_title: string | null;
+  task_id: string | null;
+  task_title: string | null;
 };
 
 type MessageSourceRow = SessionSourceRow & {
@@ -144,7 +146,7 @@ implements TaskMemorySearchRepository {
             SELECT s.id AS session_id, s.display_title AS session_title,
               t.id AS task_id, t.title AS task_title
             FROM sessions AS s
-            JOIN tasks AS t ON t.id = s.task_id
+            LEFT JOIN tasks AS t ON t.id = s.task_id
             WHERE s.id = ?
           `
         )
@@ -169,7 +171,7 @@ implements TaskMemorySearchRepository {
             t.id AS task_id, t.title AS task_title
           FROM session_messages AS m
           JOIN sessions AS s ON s.id = m.session_id
-          JOIN tasks AS t ON t.id = s.task_id
+          LEFT JOIN tasks AS t ON t.id = s.task_id
           WHERE m.id = ?
         `
       )
@@ -211,7 +213,7 @@ implements TaskMemorySearchRepository {
         metadata: {
           sessionId: document.sessionId ?? "",
           sourceType: document.sourceType,
-          taskId: document.taskId
+          ...(document.taskId == null ? {} : { taskId: document.taskId })
         },
         values: Array.from(embedding)
       };
@@ -391,7 +393,7 @@ implements TaskMemorySearchRepository {
             d.title, d.body, NULL AS semantic_similarity
           FROM task_memory_search_fts AS f
           JOIN task_memory_search_documents AS d ON d.rowid = f.rowid
-          JOIN tasks AS t ON t.id = d.task_id
+          LEFT JOIN tasks AS t ON t.id = d.task_id
           LEFT JOIN sessions AS s ON s.id = d.session_id
           WHERE task_memory_search_fts MATCH ?
           ORDER BY bm25(task_memory_search_fts, 8.0, 1.0), d.vector_id
@@ -429,7 +431,7 @@ implements TaskMemorySearchRepository {
             d.role AS message_role, d.ordinal AS message_ordinal,
             d.title, d.body, NULL AS semantic_similarity
           FROM task_memory_search_documents AS d
-          JOIN tasks AS t ON t.id = d.task_id
+          LEFT JOIN tasks AS t ON t.id = d.task_id
           LEFT JOIN sessions AS s ON s.id = d.session_id
           WHERE d.vector_id IN (${placeholders})
         `

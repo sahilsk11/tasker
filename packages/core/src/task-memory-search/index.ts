@@ -11,8 +11,8 @@ export type TaskMemorySearchResult = {
   readonly sessionTitle: string | null;
   readonly snippet: string;
   readonly sourceType: TaskMemorySearchSourceType;
-  readonly taskId: string;
-  readonly taskTitle: string;
+  readonly taskId: string | null;
+  readonly taskTitle: string | null;
 };
 
 export type TaskMemorySearchIndexStatus = {

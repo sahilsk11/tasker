@@ -23,15 +23,15 @@ export type TaskMemorySearchJob = {
   readonly key: string;
   readonly leaseToken: string;
   readonly nextChunk: number;
-  readonly taskId: string;
+  readonly taskId: string | null;
 };
 
 export type TaskMemoryIndexSource =
   | {
       readonly sessionId: string;
       readonly sessionTitle: string | null;
-      readonly taskId: string;
-      readonly taskTitle: string;
+      readonly taskId: string | null;
+      readonly taskTitle: string | null;
       readonly type: "session_title";
     }
   | {
@@ -40,8 +40,8 @@ export type TaskMemoryIndexSource =
       readonly role: string;
       readonly sessionId: string;
       readonly sessionTitle: string | null;
-      readonly taskId: string;
-      readonly taskTitle: string;
+      readonly taskId: string | null;
+      readonly taskTitle: string | null;
       readonly text: string;
       readonly type: "message";
     }
@@ -59,7 +59,7 @@ export type TaskMemoryIndexDocument = {
   readonly messageRole: string | null;
   readonly sessionId: string | null;
   readonly sourceType: TaskMemorySearchSourceType;
-  readonly taskId: string;
+  readonly taskId: string | null;
   readonly title: string;
   readonly vectorId: string;
 };
@@ -75,8 +75,8 @@ export type TaskMemorySearchCandidate = {
   readonly sessionSourceUrl: string | null;
   readonly sessionTitle: string | null;
   readonly sourceType: TaskMemorySearchSourceType;
-  readonly taskId: string;
-  readonly taskTitle: string;
+  readonly taskId: string | null;
+  readonly taskTitle: string | null;
   readonly title: string;
   readonly vectorId: string;
 };

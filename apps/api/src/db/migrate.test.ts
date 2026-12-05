@@ -121,7 +121,8 @@ void test("migrations upgrade legacy sessions and remain idempotent", async () =
         "000018_task_session_messages",
         "000019_task_sessions_provider_id_idx",
         "000020_task_memory_search",
-        "000021_standalone_sessions"
+        "000021_standalone_sessions",
+        "000022_standalone_memory_search"
       ]);
 
       const taskColumns = database
@@ -193,8 +194,7 @@ void test("memory search migration backfills sources and title dependency jobs",
   try {
     await mkdir(oldMigrationsDirectory);
     for (const filename of await readdir(migrationsDirectory)) {
-      if (filename.endsWith(".up.sql") && filename !== "000020_task_memory_search.up.sql" &&
-        filename !== "000021_standalone_sessions.up.sql") {
+      if (filename.endsWith(".up.sql") && filename < "000020_task_memory_search.up.sql") {
         await copyFile(
           join(migrationsDirectory, filename),
           join(oldMigrationsDirectory, filename)
@@ -705,6 +705,10 @@ void test("task session messages migration enforces constraints, cascade delete,
         []
       );
 
+      database.exec("DELETE FROM task_memory_search_jobs WHERE task_id IS NULL");
+      database.exec(
+        readFileSync(join(migrationsDirectory, "000022_standalone_memory_search.down.sql"), "utf8")
+      );
       database.exec(
         readFileSync(join(migrationsDirectory, "000021_standalone_sessions.down.sql"), "utf8")
       );

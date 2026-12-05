@@ -8,7 +8,7 @@ export type TaskMemorySearchJobRow = {
   readonly job_key: string;
   readonly lease_token: string;
   readonly next_chunk: number;
-  readonly task_id: string;
+  readonly task_id: string | null;
 };
 
 export function taskMemorySearchJobFromRow(

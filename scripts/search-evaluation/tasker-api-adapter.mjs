@@ -35,7 +35,7 @@ export function createTaskerApiAdapter({
     }
 
     throw new Error(
-      `Timed out waiting for semantic indexing after ${String(indexingDeadlineMs)} ms; ` +
+      `Timed out waiting for keyword indexing after ${String(indexingDeadlineMs)} ms; ` +
       `last pending jobs: ${String(lastPendingJobs)}, ` +
       `indexed documents: ${String(lastIndexedDocuments)}`
     );
@@ -65,12 +65,12 @@ export function createTaskerApiAdapter({
     const deadline = Date.now() + requestTimeoutMs;
     const payload = await requestJson(url, deadline, "GET /search");
 
-    if (payload.mode !== "hybrid" || payload.semanticStatus === "degraded") {
-      throw new Error("Semantic search is unavailable; refusing a lexical-only evaluation");
+    if (payload.mode !== "lexical") {
+      throw new Error("Expected lexical search response");
     }
     if (payload.pendingJobs !== 0) {
       throw new Error(
-        `Semantic index still has ${String(payload.pendingJobs)} pending jobs`
+        `Keyword index still has ${String(payload.pendingJobs)} pending jobs`
       );
     }
     if (!Array.isArray(payload.results)) {

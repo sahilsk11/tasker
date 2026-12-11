@@ -1,9 +1,10 @@
-import type { D1Database, VectorizeIndex } from "@cloudflare/workers-types";
+import type { D1Database } from "@cloudflare/workers-types";
 import type { TaskMemorySearchSourceType } from "@tasker/core";
 import type {
   TaskMemoryIndexDocument,
   TaskMemoryIndexSource,
   TaskMemorySearchCandidate,
+  TaskMemorySearchFilters,
   TaskMemorySearchIndexStatus,
   TaskMemorySearchRepository
 } from "../domain/task-memory-search.js";
@@ -14,8 +15,6 @@ import {
   type TaskMemorySearchJobRow
 } from "./task-memory-search-repository.shared.js";
 
-export const HOSTED_TASK_MEMORY_EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5";
-const HOSTED_VECTOR_DIMENSIONS = 384;
 const JOB_LEASE_MS = 5 * 60_000;
 const D1_MAX_BIND_PARAMETERS = 100;
 
@@ -28,16 +27,11 @@ type CandidateRow = {
   session_id: string | null;
   session_source_url: string | null;
   session_title: string | null;
-  semantic_similarity: number | null;
   source_type: TaskMemorySearchSourceType;
   task_id: string | null;
   task_title: string | null;
   title: string;
   vector_id: string;
-};
-
-type EmbeddingResponse = {
-  readonly data: ReadonlyArray<readonly number[]>;
 };
 
 type TaskSourceRow = {
@@ -59,36 +53,9 @@ type MessageSourceRow = SessionSourceRow & {
   message_text: string;
 };
 
-export type WorkersAiBinding = {
-  readonly run: (
-    model: string,
-    input: { readonly text: readonly string[] }
-  ) => Promise<EmbeddingResponse>;
-};
-
-export class WorkersAiTaskMemoryEmbeddings {
-  public readonly model = HOSTED_TASK_MEMORY_EMBEDDING_MODEL;
-
-  public constructor(private readonly ai: WorkersAiBinding | undefined) {}
-
-  public async embed(texts: readonly string[]): Promise<readonly Float32Array[]> {
-    if (texts.length === 0) {
-      return [];
-    }
-    if (this.ai == null) {
-      throw new Error("Cloudflare Workers AI is not configured");
-    }
-    const response = await this.ai.run(this.model, { text: texts });
-    return response.data.map((vector) => Float32Array.from(vector));
-  }
-}
-
 export class D1TaskMemorySearchRepository
 implements TaskMemorySearchRepository {
-  public constructor(
-    private readonly database: D1Database,
-    private readonly vectorIndex: VectorizeIndex | undefined
-  ) {}
+  public constructor(private readonly database: D1Database) {}
 
   public async claimJobs(limit: number): Promise<readonly TaskMemorySearchJob[]> {
     const now = new Date();
@@ -194,31 +161,9 @@ implements TaskMemorySearchRepository {
 
   public async persistDocuments(
     job: TaskMemorySearchJob,
-    documents: readonly TaskMemoryIndexDocument[],
-    embeddings: readonly Float32Array[]
+    documents: readonly TaskMemoryIndexDocument[]
   ): Promise<boolean> {
-    if (documents.length !== embeddings.length) {
-      throw new Error("Each search document must have one embedding");
-    }
-    if (documents.length > 0 && this.vectorIndex == null) {
-      throw new Error("Cloudflare Vectorize is not configured");
-    }
-    const vectors = documents.map((document, index) => {
-      const embedding = embeddings[index];
-      if (embedding?.length !== HOSTED_VECTOR_DIMENSIONS) {
-        throw new Error("Hosted embedding dimension did not match the index");
-      }
-      return {
-        id: document.vectorId,
-        metadata: {
-          sessionId: document.sessionId ?? "",
-          sourceType: document.sourceType,
-          ...(document.taskId == null ? {} : { taskId: document.taskId })
-        },
-        values: Array.from(embedding)
-      };
-    });
-    if (vectors.length > 0) {
+    if (documents.length > 0) {
       if (!(await this.hasActiveLease(job))) {
         return false;
       }
@@ -270,26 +215,7 @@ implements TaskMemorySearchRepository {
       }
     }
 
-    if (vectors.length > 0) {
-      try {
-        await this.vectorIndex?.upsert(vectors);
-      } catch (error) {
-        await this.deleteVectorIdsIfUnreferenced(
-          job,
-          vectors.map((vector) => vector.id)
-        );
-        throw error;
-      }
-      if (!(await this.hasActiveLease(job))) {
-        await this.deleteVectorIdsIfUnreferenced(
-          job,
-          vectors.map((vector) => vector.id)
-        );
-        return false;
-      }
-      return true;
-    }
-    return documents.length === 0 && (await this.hasActiveLease(job));
+    return this.hasActiveLease(job);
   }
 
   public async completeJob(
@@ -334,7 +260,6 @@ implements TaskMemorySearchRepository {
       .map((row) => row.vector_id)
       .filter((vectorId) => !vectorId.endsWith(`:${job.generationToken}`));
     if (obsoleteVectorIds.length > 0) {
-      await this.deleteVectorIds(obsoleteVectorIds);
       const maxVectorIdsPerDelete =
         D1_MAX_BIND_PARAMETERS - predicate.parameters.length - 3;
       for (
@@ -370,7 +295,7 @@ implements TaskMemorySearchRepository {
         `
           UPDATE task_memory_search_jobs
           SET available_at = ?, lease_token = NULL, claimed_at = NULL,
-            last_error = 'Semantic indexing failed; retry scheduled'
+            last_error = 'Lexical indexing failed; retry scheduled'
           WHERE job_key = ? AND lease_token = ? AND generation_token = ?
         `
       )
@@ -380,8 +305,20 @@ implements TaskMemorySearchRepository {
 
   public async lexicalSearch(
     expression: string,
-    limit: number
+    limit: number,
+    filters: TaskMemorySearchFilters = {}
   ): Promise<readonly TaskMemorySearchCandidate[]> {
+    const predicates = ["task_memory_search_fts MATCH ?"];
+    const parameters: Array<number | string> = [expression];
+    if (filters.taskId !== undefined) {
+      predicates.push("d.task_id = ?");
+      parameters.push(filters.taskId);
+    }
+    if (filters.sessionId !== undefined) {
+      predicates.push("d.session_id = ?");
+      parameters.push(filters.sessionId);
+    }
+    parameters.push(limit);
     const result = await this.database
       .prepare(
         `
@@ -390,74 +327,21 @@ implements TaskMemorySearchRepository {
             s.display_title AS session_title, s.source_url AS session_source_url,
             d.message_id,
             d.role AS message_role, d.ordinal AS message_ordinal,
-            d.title, d.body, NULL AS semantic_similarity
+            d.title, d.body
           FROM task_memory_search_fts AS f
           JOIN task_memory_search_documents AS d ON d.rowid = f.rowid
           LEFT JOIN tasks AS t ON t.id = d.task_id
           LEFT JOIN sessions AS s ON s.id = d.session_id
-          WHERE task_memory_search_fts MATCH ?
+          WHERE ${predicates.join(" AND ")}
           ORDER BY bm25(task_memory_search_fts, 8.0, 1.0), d.vector_id
           LIMIT ?
         `
       )
-      .bind(expression, limit)
+      .bind(...parameters)
       .all<CandidateRow>();
     return result.results.map(toCandidate);
   }
 
-  public async vectorSearch(
-    embedding: Float32Array,
-    limit: number
-  ): Promise<readonly TaskMemorySearchCandidate[]> {
-    if (this.vectorIndex == null) {
-      throw new Error("Cloudflare Vectorize is not configured");
-    }
-    const result = await this.vectorIndex.query(Array.from(embedding), {
-      returnMetadata: "none",
-      topK: limit
-    });
-    const ids = result.matches.map((match) => match.id);
-    if (ids.length === 0) {
-      return [];
-    }
-    const placeholders = ids.map(() => "?").join(", ");
-    const rows = await this.database
-      .prepare(
-        `
-          SELECT d.vector_id, d.source_type, d.task_id,
-            t.parent_task_id, t.title AS task_title, d.session_id,
-            s.display_title AS session_title, s.source_url AS session_source_url,
-            d.message_id,
-            d.role AS message_role, d.ordinal AS message_ordinal,
-            d.title, d.body, NULL AS semantic_similarity
-          FROM task_memory_search_documents AS d
-          LEFT JOIN tasks AS t ON t.id = d.task_id
-          LEFT JOIN sessions AS s ON s.id = d.session_id
-          WHERE d.vector_id IN (${placeholders})
-        `
-      )
-      .bind(...ids)
-      .all<CandidateRow>();
-    const similarityById = new Map(
-      result.matches.map((match) => [match.id, match.score])
-    );
-    const byId = new Map(
-      rows.results.map((row) => {
-        const candidate = toCandidate(row);
-        return [
-          row.vector_id,
-          {
-            ...candidate,
-            semanticSimilarity: similarityById.get(row.vector_id) ?? null
-          }
-        ];
-      })
-    );
-    return ids.flatMap((id) => {
-      const candidate = byId.get(id);
-      return candidate == null ? [] : [candidate];
-    });
-  }
 
   public async getIndexStatus(): Promise<TaskMemorySearchIndexStatus> {
     const row = await this.database
@@ -494,45 +378,6 @@ implements TaskMemorySearchRepository {
     return row != null;
   }
 
-  private async deleteVectorIdsIfUnreferenced(
-    job: TaskMemorySearchJob,
-    vectorIds: readonly string[]
-  ): Promise<void> {
-    if (vectorIds.length === 0) {
-      return;
-    }
-    const placeholders = vectorIds.map(() => "?").join(", ");
-    const reference = await this.database
-      .prepare(
-        `
-          SELECT 1 AS referenced
-          FROM task_memory_search_jobs
-          WHERE job_key = ? AND generation_token = ?
-          UNION ALL
-          SELECT 1 AS referenced
-          FROM task_memory_search_documents
-          WHERE vector_id IN (${placeholders})
-          LIMIT 1
-        `
-      )
-      .bind(job.key, job.generationToken, ...vectorIds)
-      .first<{ referenced: number }>();
-    if (reference == null) {
-      await this.deleteVectorIds(vectorIds);
-    }
-  }
-
-  private async deleteVectorIds(vectorIds: readonly string[]): Promise<void> {
-    if (this.vectorIndex == null) {
-      return;
-    }
-    for (let offset = 0; offset < vectorIds.length; offset += 100) {
-      const batch = vectorIds.slice(offset, offset + 100);
-      if (batch.length > 0) {
-        await this.vectorIndex.deleteByIds([...batch]);
-      }
-    }
-  }
 }
 
 function toCandidate(row: CandidateRow): TaskMemorySearchCandidate {
@@ -542,7 +387,6 @@ function toCandidate(row: CandidateRow): TaskMemorySearchCandidate {
     messageOrdinal: row.message_ordinal,
     messageRole: row.message_role,
     parentTaskId: row.parent_task_id,
-    semanticSimilarity: row.semantic_similarity,
     sessionId: row.session_id,
     sessionSourceUrl: row.session_source_url,
     sessionTitle: row.session_title,

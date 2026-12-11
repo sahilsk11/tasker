@@ -26,7 +26,6 @@ import {
   type TaskSessionProvider
 } from "./service/session-provider.js";
 import { TaskSessionMessageService } from "./service/task-session-message.service.js";
-import { LocalTaskMemoryEmbeddings } from "./service/local-task-memory-embeddings.js";
 import { TaskMemoryIndexWorker } from "./service/task-memory-index-worker.js";
 import { TaskMemorySearchService } from "./service/task-memory-search.js";
 import { TaskService } from "./service/task.service.js";
@@ -127,8 +126,7 @@ export function createTaskerRuntime(
     options.databasePath
   );
   const memorySearch = new TaskMemorySearchService(
-    memorySearchRepository,
-    new LocalTaskMemoryEmbeddings()
+    memorySearchRepository
   );
   const memoryIndexWorker = new TaskMemoryIndexWorker(memorySearch);
   memoryIndexWorker.start();

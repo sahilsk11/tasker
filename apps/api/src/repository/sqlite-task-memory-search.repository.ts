@@ -1,10 +1,10 @@
 import SqliteDatabase from "better-sqlite3";
-import * as sqliteVec from "sqlite-vec";
 import type { TaskMemorySearchSourceType } from "@tasker/core";
 import type {
   TaskMemoryIndexDocument,
   TaskMemoryIndexSource,
   TaskMemorySearchCandidate,
+  TaskMemorySearchFilters,
   TaskMemorySearchIndexStatus,
   TaskMemorySearchRepository
 } from "../domain/task-memory-search.js";
@@ -15,7 +15,6 @@ import {
   type TaskMemorySearchJobRow
 } from "./task-memory-search-repository.shared.js";
 
-const LOCAL_VECTOR_DIMENSIONS = 384;
 const JOB_LEASE_MS = 5 * 60_000;
 
 type TaskSourceRow = {
@@ -46,7 +45,6 @@ type CandidateRow = {
   session_id: string | null;
   session_source_url: string | null;
   session_title: string | null;
-  semantic_similarity: number | null;
   source_type: TaskMemorySearchSourceType;
   task_id: string | null;
   task_title: string | null;
@@ -62,7 +60,6 @@ implements TaskMemorySearchRepository {
     this.database = new SqliteDatabase(databasePath);
     this.database.pragma("foreign_keys = ON");
     this.database.pragma("busy_timeout = 5000");
-    sqliteVec.load(this.database);
   }
 
   public claimJobs(limit: number): readonly TaskMemorySearchJob[] {
@@ -173,12 +170,8 @@ implements TaskMemorySearchRepository {
 
   public persistDocuments(
     job: TaskMemorySearchJob,
-    documents: readonly TaskMemoryIndexDocument[],
-    embeddings: readonly Float32Array[]
+    documents: readonly TaskMemoryIndexDocument[]
   ): boolean {
-    if (documents.length !== embeddings.length) {
-      throw new Error("Each search document must have one embedding");
-    }
     const insertDocument = this.database.prepare(
       `
         INSERT INTO task_memory_search_documents (
@@ -197,30 +190,12 @@ implements TaskMemorySearchRepository {
         RETURNING rowid
       `
     );
-    const deleteVector = this.database.prepare(
-      "DELETE FROM task_memory_search_vectors WHERE rowid = ?"
-    );
-    const insertVector = this.database.prepare(
-      `
-        INSERT INTO task_memory_search_vectors (rowid, embedding)
-        VALUES (CAST(? AS INTEGER), ?)
-      `
-    );
-
     const persist = this.database.transaction(() => {
       if (!this.hasActiveLease(job)) {
         return false;
       }
-      for (let index = 0; index < documents.length; index += 1) {
-        const document = documents[index];
-        const embedding = embeddings[index];
-        if (document == null || embedding == null) {
-          throw new Error("Search document batch is incomplete");
-        }
-        if (embedding.length !== LOCAL_VECTOR_DIMENSIONS) {
-          throw new Error("Local embedding dimension did not match the index");
-        }
-        const row = insertDocument.get(
+      for (const document of documents) {
+        insertDocument.run(
           document.vectorId,
           document.taskId,
           document.sessionId,
@@ -230,11 +205,6 @@ implements TaskMemorySearchRepository {
           document.messageOrdinal,
           document.title,
           document.body
-        ) as { rowid: number };
-        deleteVector.run(row.rowid);
-        insertVector.run(
-          row.rowid,
-          Buffer.from(embedding.buffer, embedding.byteOffset, embedding.byteLength)
         );
       }
       return true;
@@ -270,16 +240,6 @@ implements TaskMemorySearchRepository {
       }
       this.database
         .prepare(
-          `
-            DELETE FROM task_memory_search_vectors
-            WHERE rowid IN (
-              SELECT rowid FROM task_memory_search_documents WHERE ${predicate.sql}
-            )
-          `
-        )
-        .run(...predicate.parameters);
-      this.database
-        .prepare(
           `DELETE FROM task_memory_search_documents WHERE ${predicate.sql}`
         )
         .run(...predicate.parameters);
@@ -294,7 +254,7 @@ implements TaskMemorySearchRepository {
         `
           UPDATE task_memory_search_jobs
           SET available_at = ?, lease_token = NULL, claimed_at = NULL,
-            last_error = 'Semantic indexing failed; retry scheduled'
+            last_error = 'Lexical indexing failed; retry scheduled'
           WHERE job_key = ? AND lease_token = ? AND generation_token = ?
         `
       )
@@ -303,8 +263,20 @@ implements TaskMemorySearchRepository {
 
   public lexicalSearch(
     expression: string,
-    limit: number
+    limit: number,
+    filters: TaskMemorySearchFilters = {}
   ): readonly TaskMemorySearchCandidate[] {
+    const predicates = ["task_memory_search_fts MATCH ?"];
+    const parameters: Array<number | string> = [expression];
+    if (filters.taskId !== undefined) {
+      predicates.push("d.task_id = ?");
+      parameters.push(filters.taskId);
+    }
+    if (filters.sessionId !== undefined) {
+      predicates.push("d.session_id = ?");
+      parameters.push(filters.sessionId);
+    }
+    parameters.push(limit);
     const rows = this.database
       .prepare(
         `
@@ -313,45 +285,17 @@ implements TaskMemorySearchRepository {
             s.display_title AS session_title, s.source_url AS session_source_url,
             d.message_id,
             d.role AS message_role, d.ordinal AS message_ordinal,
-            d.title, d.body, NULL AS semantic_similarity
+            d.title, d.body
           FROM task_memory_search_fts AS f
           JOIN task_memory_search_documents AS d ON d.rowid = f.rowid
           LEFT JOIN tasks AS t ON t.id = d.task_id
           LEFT JOIN sessions AS s ON s.id = d.session_id
-          WHERE task_memory_search_fts MATCH ?
+          WHERE ${predicates.join(" AND ")}
           ORDER BY bm25(task_memory_search_fts, 8.0, 1.0), d.vector_id
           LIMIT ?
         `
       )
-      .all(expression, limit) as CandidateRow[];
-    return rows.map(toCandidate);
-  }
-
-  public vectorSearch(
-    embedding: Float32Array,
-    limit: number
-  ): readonly TaskMemorySearchCandidate[] {
-    const rows = this.database
-      .prepare(
-        `
-          SELECT d.vector_id, d.source_type, d.task_id,
-            t.parent_task_id, t.title AS task_title, d.session_id,
-            s.display_title AS session_title, s.source_url AS session_source_url,
-            d.message_id,
-            d.role AS message_role, d.ordinal AS message_ordinal,
-            d.title, d.body, 1.0 - v.distance AS semantic_similarity
-          FROM task_memory_search_vectors AS v
-          JOIN task_memory_search_documents AS d ON d.rowid = v.rowid
-          LEFT JOIN tasks AS t ON t.id = d.task_id
-          LEFT JOIN sessions AS s ON s.id = d.session_id
-          WHERE v.embedding MATCH ? AND k = ?
-          ORDER BY v.distance, d.vector_id
-        `
-      )
-      .all(
-        Buffer.from(embedding.buffer, embedding.byteOffset, embedding.byteLength),
-        limit
-      ) as CandidateRow[];
+      .all(...parameters) as CandidateRow[];
     return rows.map(toCandidate);
   }
 
@@ -403,7 +347,6 @@ function toCandidate(row: CandidateRow): TaskMemorySearchCandidate {
     sessionId: row.session_id,
     sessionSourceUrl: row.session_source_url,
     sessionTitle: row.session_title,
-    semanticSimilarity: row.semantic_similarity,
     sourceType: row.source_type,
     taskId: row.task_id,
     taskTitle: row.task_title,

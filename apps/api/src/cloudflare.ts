@@ -1,5 +1,4 @@
 import type { D1Database } from "@cloudflare/workers-types";
-import type { VectorizeIndex } from "@cloudflare/workers-types";
 import { Hono } from "hono";
 import { Kysely } from "kysely";
 import { D1Dialect } from "kysely-d1";
@@ -23,6 +22,7 @@ import {
   parseSessionContext
 } from "./command/task-session.command.js";
 import { parseCreateTaskInput, parseUpdateTaskInput } from "./command/task.command.js";
+import { handleTaskHistoryMcp } from "./mcp/index.js";
 import type { Database } from "./db/schema.js";
 import { D1TaskActionRepository } from "./repository/d1-task-action.repository.js";
 import { parseTaskActionCatalog } from "./task-actions/catalog.js";
@@ -30,9 +30,7 @@ import { SqliteTaskArtifactRepository } from "./repository/task-artifact.reposit
 import { SqliteTaskPullRequestRepository } from "./repository/task-pull-request.repository.js";
 import { SqliteTaskSessionMessageRepository } from "./repository/task-session-message.repository.js";
 import {
-  D1TaskMemorySearchRepository,
-  WorkersAiTaskMemoryEmbeddings,
-  type WorkersAiBinding
+  D1TaskMemorySearchRepository
 } from "./repository/d1-task-memory-search.repository.js";
 import { SqliteTaskSessionRepository } from "./repository/task-session.repository.js";
 import { SqliteTaskTicketRepository } from "./repository/task-ticket.repository.js";
@@ -50,10 +48,12 @@ import { TaskMemorySearchService } from "./service/task-memory-search.js";
 import { TaskService } from "./service/task.service.js";
 
 type Bindings = {
-  readonly AI?: WorkersAiBinding;
   readonly ASSETS: { readonly fetch: (request: Request) => Promise<Response> };
   readonly DB: D1Database;
-  readonly MEMORY?: VectorizeIndex;
+  /** Cloudflare Access audience tag for the MCP application; unset disables MCP auth. */
+  readonly TASKER_MCP_ACCESS_AUD?: string;
+  /** Hostname served exclusively by the MCP endpoint. */
+  readonly TASKER_MCP_HOSTNAME?: string;
 };
 
 type Variables = {
@@ -68,24 +68,16 @@ const actionCatalog = parseTaskActionCatalog(taskActions);
 
 function createCloudServices(
   binding: D1Database,
-  origin: string,
-  ai: WorkersAiBinding | undefined,
-  vectorIndex: VectorizeIndex | undefined
+  origin: string
 ): Variables {
   const db = new Kysely<Database>({ dialect: new D1Dialect({ database: binding }) });
   const sessions = new SqliteTaskSessionRepository(db);
   const sessionMessagesRepo = new SqliteTaskSessionMessageRepository(db, {
     d1: binding
   });
-  const searchRepository = new D1TaskMemorySearchRepository(
-    binding,
-    vectorIndex
-  );
+  const searchRepository = new D1TaskMemorySearchRepository(binding);
   return {
-    memorySearch: new TaskMemorySearchService(
-      searchRepository,
-      new WorkersAiTaskMemoryEmbeddings(ai)
-    ),
+    memorySearch: new TaskMemorySearchService(searchRepository),
     sessionMessages: new TaskSessionMessageService(sessions, sessionMessagesRepo),
     tasks: new TaskService(
       new SqliteTaskRepository(db),
@@ -125,6 +117,26 @@ function getOptionalExecutionContext(
   }
 }
 
+// The MCP hostname has its own Access application, so it may reach only /mcp.
+// The REST API and its Access policy live on the main hostname.
+app.use("*", async (c, next) => {
+  const url = new URL(c.req.url);
+  const onMcpHost = c.env.TASKER_MCP_HOSTNAME !== undefined && url.hostname === c.env.TASKER_MCP_HOSTNAME;
+  if (onMcpHost !== (url.pathname === "/mcp")) {
+    return c.json({ error: "Not found" }, 404);
+  }
+  return next();
+});
+
+app.all("/mcp", (c) => {
+  const services = createCloudServices(c.env.DB, new URL(c.req.url).origin);
+  return handleTaskHistoryMcp(c.req.raw, {
+    ...(c.env.TASKER_MCP_ACCESS_AUD === undefined ? {} : { accessAudience: c.env.TASKER_MCP_ACCESS_AUD }),
+    search: services.memorySearch,
+    transcripts: services.sessionMessages
+  });
+});
+
 api.use("*", async (c, next) => {
   c.header("Cache-Control", "no-store");
   if (["POST", "PATCH", "PUT", "DELETE"].includes(c.req.method)) {
@@ -135,9 +147,7 @@ api.use("*", async (c, next) => {
   }
   const services = createCloudServices(
     c.env.DB,
-    new URL(c.req.url).origin,
-    c.env.AI,
-    c.env.MEMORY
+    new URL(c.req.url).origin
   );
   c.set("tasks", services.tasks);
   c.set("sessionMessages", services.sessionMessages);
@@ -307,11 +317,7 @@ const worker = {
     context: WorkerExecutionContext
   ) => {
     const search = new TaskMemorySearchService(
-      new D1TaskMemorySearchRepository(
-        env.DB,
-        env.MEMORY
-      ),
-      new WorkersAiTaskMemoryEmbeddings(env.AI)
+      new D1TaskMemorySearchRepository(env.DB)
     );
     context.waitUntil(search.processPendingJobs(16));
   }

@@ -79,9 +79,9 @@ node scripts/search-evaluation/evaluate.mjs \
   --warm-repeats 10
 ```
 
-The Tasker API adapter calls the real local `GET /search` endpoint. It rejects
-lexical-only responses and incomplete indexes so the evaluator cannot report
-keyword search as semantic retrieval.
+The Tasker API adapter calls the real local `GET /search` endpoint and accepts
+the lexical response mode. It rejects incomplete indexes, artifacts, and
+unsupported source identities.
 
 The evaluator checks:
 

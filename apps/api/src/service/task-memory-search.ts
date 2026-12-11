@@ -1,5 +1,4 @@
 import type {
-  TaskMemoryEmbeddingProvider,
   TaskMemorySearchInput,
   TaskMemoryIndexDocument,
   TaskMemoryIndexSource,
@@ -13,11 +12,8 @@ export const TASK_MEMORY_INDEX_CHUNK_BATCH_SIZE = 32;
 export const TASK_MEMORY_MAX_CHUNK_CHARACTERS = 480;
 export const TASK_MEMORY_CHUNK_OVERLAP_CHARACTERS = 80;
 const SEARCH_CANDIDATE_LIMIT = 80;
-const RRF_CONSTANT = 60;
+const LEXICAL_RANK_CONSTANT = 60;
 const MAX_RESULTS_PER_TASK = 4;
-const MIN_SEMANTIC_SIMILARITY = 0.61;
-const MIN_RELATED_TASK_TITLE_SIMILARITY = 0.52;
-const RELATED_SESSION_TITLE_BOOST = 0.95;
 const FTS_STOP_WORDS = new Set([
   "a",
   "an",
@@ -80,7 +76,6 @@ type TaskMemorySearchLogger = Pick<Console, "error">;
 export class TaskMemorySearchService {
   public constructor(
     private readonly repository: TaskMemorySearchRepository,
-    private readonly embeddings: TaskMemoryEmbeddingProvider,
     private readonly logger: TaskMemorySearchLogger = console
   ) {}
 
@@ -91,31 +86,19 @@ export class TaskMemorySearchService {
   public async search(input: TaskMemorySearchInput): Promise<TaskMemorySearchResponse> {
     const expression = toFtsExpression(input.query);
     const [lexical, status] = await Promise.all([
-      this.repository.lexicalSearch(expression, SEARCH_CANDIDATE_LIMIT),
+      this.repository.lexicalSearch(expression, SEARCH_CANDIDATE_LIMIT, {
+        ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+        ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId })
+      }),
       this.repository.getIndexStatus()
     ]);
 
-    let semantic: readonly TaskMemorySearchCandidate[] = [];
-    let semanticStatus: TaskMemorySearchResponse["semanticStatus"] =
-      status.pendingJobs > 0 ? "indexing" : "ready";
-
-    try {
-      const [queryEmbedding] = await this.embeddings.embed([input.query]);
-      if (queryEmbedding == null) {
-        throw new Error("Embedding provider returned no query vector");
-      }
-      semantic = await this.repository.vectorSearch(
-        queryEmbedding,
-        SEARCH_CANDIDATE_LIMIT
-      );
-    } catch {
-      semanticStatus = "degraded";
-    }
+    const semanticStatus = status.pendingJobs > 0 ? "indexing" : "ready";
 
     return {
       ...status,
-      mode: semanticStatus === "degraded" ? "lexical" : "hybrid",
-      results: fuseCandidates(lexical, semantic, input.limit),
+      mode: "lexical",
+      results: rankCandidates(lexical, input.limit),
       semanticStatus
     };
   }
@@ -155,13 +138,7 @@ export class TaskMemorySearchService {
           processed += 1;
           continue;
         }
-        const vectors = await this.embeddings.embed(
-          batch.map((document) => document.embeddingText)
-        );
-        if (vectors.length !== batch.length) {
-          throw new Error("Embedding provider returned the wrong vector count");
-        }
-        if (!(await this.repository.persistDocuments(job, batch, vectors))) {
+        if (!(await this.repository.persistDocuments(job, batch))) {
           continue;
         }
         await this.repository.completeJob(job, end < documents.length ? end : null);
@@ -249,7 +226,6 @@ async function makeIndexDocuments(
   if (source.type === "task_title") {
     return [{
       body: "",
-      embeddingText: source.taskTitle,
       messageId: null,
       messageOrdinal: null,
       messageRole: null,
@@ -264,10 +240,6 @@ async function makeIndexDocuments(
     const title = source.sessionTitle?.trim() ?? "";
     return [{
       body: "",
-      embeddingText: [
-        source.taskTitle == null ? "" : `Task: ${source.taskTitle}`,
-        `Session: ${title}`
-      ].filter(Boolean).join("\n"),
       messageId: null,
       messageOrdinal: null,
       messageRole: null,
@@ -280,15 +252,8 @@ async function makeIndexDocuments(
   }
 
   const chunks = chunkText(source.text);
-  const context = [
-    source.taskTitle == null ? "" : `Task: ${source.taskTitle}`,
-    source.sessionTitle == null ? "" : `Session: ${source.sessionTitle}`
-  ]
-    .filter(Boolean)
-    .join("\n");
   return chunks.map((body, chunkIndex) => ({
     body,
-    embeddingText: `${context}\n${body}`,
     messageId: source.messageId,
     messageOrdinal: source.ordinal,
     messageRole: source.role,
@@ -316,9 +281,8 @@ async function hashSourceKey(sourceKey: string): Promise<string> {
     .replace(/=+$/u, "");
 }
 
-function fuseCandidates(
+function rankCandidates(
   lexical: readonly TaskMemorySearchCandidate[],
-  semantic: readonly TaskMemorySearchCandidate[],
   limit: number
 ): readonly TaskMemorySearchResult[] {
   const ranked = new Map<
@@ -328,68 +292,9 @@ function fuseCandidates(
 
   lexical.forEach((candidate, index) => {
     const titleBoost = candidate.sourceType === "task_title" ? 1.8 : 1.25;
-    const score = titleBoost / (RRF_CONSTANT + index + 1);
+    const score = titleBoost / (LEXICAL_RANK_CONSTANT + index + 1);
     ranked.set(candidate.vectorId, { candidate, score });
   });
-  const supportedTaskIds = new Set(
-    lexical
-      .filter((candidate) => candidate.sessionId != null && candidate.taskId != null)
-      .map((candidate) => candidate.taskId)
-  );
-  semantic.forEach((candidate) => {
-    if (
-      candidate.sessionId != null && candidate.taskId != null &&
-      candidate.semanticSimilarity != null &&
-      candidate.semanticSimilarity >= MIN_SEMANTIC_SIMILARITY
-    ) {
-      supportedTaskIds.add(candidate.taskId);
-    }
-  });
-  semantic.forEach((candidate, index) => {
-    const similarity = candidate.semanticSimilarity;
-    const hasStrongSessionSupport = candidate.sourceType === "task_title" &&
-      similarity != null &&
-      similarity >= MIN_RELATED_TASK_TITLE_SIMILARITY &&
-      supportedTaskIds.has(candidate.taskId);
-    if (
-      similarity == null ||
-      (similarity < MIN_SEMANTIC_SIMILARITY && !hasStrongSessionSupport)
-    ) {
-      return;
-    }
-    const prior = ranked.get(candidate.vectorId);
-    const score = 1 / (RRF_CONSTANT + index + 1);
-    ranked.set(candidate.vectorId, {
-      candidate,
-      score: (prior?.score ?? 0) + score
-    });
-  });
-
-  const bestSessionScoreByTask = new Map<string, number>();
-  for (const { candidate, score } of ranked.values()) {
-    if (candidate.sessionId == null || candidate.taskId == null) {
-      continue;
-    }
-    bestSessionScoreByTask.set(
-      candidate.taskId,
-      Math.max(bestSessionScoreByTask.get(candidate.taskId) ?? 0, score)
-    );
-  }
-  for (const entry of ranked.values()) {
-    if (entry.candidate.sourceType !== "task_title") {
-      continue;
-    }
-    const relatedSessionScore = entry.candidate.taskId == null
-      ? undefined
-      : bestSessionScoreByTask.get(entry.candidate.taskId);
-    if (relatedSessionScore != null) {
-      entry.score = Math.max(
-        entry.score,
-        relatedSessionScore * RELATED_SESSION_TITLE_BOOST
-      );
-    }
-  }
-
   const grouped = new Map<
     string,
     { candidate: TaskMemorySearchCandidate; score: number }

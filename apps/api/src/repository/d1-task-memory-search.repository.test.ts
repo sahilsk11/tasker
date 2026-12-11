@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { D1Database, VectorizeIndex } from "@cloudflare/workers-types";
+import type { D1Database } from "@cloudflare/workers-types";
 import type {
   TaskMemoryIndexDocument,
   TaskMemorySearchJob
@@ -8,29 +8,7 @@ import type {
 import { chunkText } from "../service/task-memory-search.js";
 import { D1TaskMemorySearchRepository } from "./d1-task-memory-search.repository.js";
 
-void test("D1 search uses the Vectorize V2 metadata option", async () => {
-  const database = createDatabase({
-    documents: new Map(),
-    generationToken: "current-generation",
-    leaseToken: "current-lease"
-  });
-  const embedding = new Float32Array(384);
-  embedding[0] = 1;
-  const query = test.mock.fn<VectorizeIndex["query"]>(() =>
-    Promise.resolve({ count: 0, matches: [] })
-  );
-  const vectorIndex = { query } as unknown as VectorizeIndex;
-  const repository = new D1TaskMemorySearchRepository(database, vectorIndex);
-
-  assert.deepEqual(await repository.vectorSearch(embedding, 80), []);
-  assert.equal(query.mock.callCount(), 1);
-  assert.deepEqual(query.mock.calls[0]?.arguments, [
-    Array.from(embedding),
-    { returnMetadata: "none", topK: 80 }
-  ]);
-});
-
-void test("D1 indexing fences delayed Vectorize writes and superseded deletes", async () => {
+void test("D1 indexing fences stale writes and superseded deletes", async () => {
   const oldJob = makeJob("old-lease", "source-old");
   const currentJob = makeJob("current-lease", "source-current");
   const oldDocument = makeDocument("old-generation", "stale source");
@@ -41,57 +19,21 @@ void test("D1 indexing fences delayed Vectorize writes and superseded deletes", 
     leaseToken: oldJob.leaseToken
   };
   const database = createDatabase(state);
-  const vectorIds = new Set<string>();
-  let signalOldWrite!: () => void;
-  let releaseOldWrite!: () => void;
-  const oldWriteStarted = new Promise<void>((resolve) => {
-    signalOldWrite = resolve;
-  });
-  const oldWriteGate = new Promise<void>((resolve) => {
-    releaseOldWrite = resolve;
-  });
-  const vectorIndex = {
-    upsert: async (vectors: ReadonlyArray<{ readonly id: string }>) => {
-      if (vectors.some((vector) => vector.id === oldDocument.vectorId)) {
-        signalOldWrite();
-        await oldWriteGate;
-      }
-      for (const vector of vectors) {
-        vectorIds.add(vector.id);
-      }
-    },
-    deleteByIds: (ids: readonly string[]) => {
-      for (const id of ids) {
-        vectorIds.delete(id);
-      }
-      return Promise.resolve();
-    }
-  } as unknown as VectorizeIndex;
-  const repository = new D1TaskMemorySearchRepository(database, vectorIndex);
-  const embedding = new Float32Array(384);
-  embedding[0] = 1;
-
-  const staleWrite = repository.persistDocuments(oldJob, [oldDocument], [embedding]);
-  await oldWriteStarted;
+  const repository = new D1TaskMemorySearchRepository(database);
+  assert.equal(await repository.persistDocuments(oldJob, [oldDocument]), true);
   state.leaseToken = currentJob.leaseToken;
   state.generationToken = currentJob.generationToken;
   assert.equal(await repository.deleteSource(currentJob), true);
 
-  assert.equal(
-    await repository.persistDocuments(currentJob, [currentDocument], [embedding]),
-    true
-  );
+  assert.equal(await repository.persistDocuments(currentJob, [currentDocument]), true);
   assert.equal(await repository.deleteSource(oldJob), false);
-  releaseOldWrite();
-  assert.equal(await staleWrite, false);
 
   assert.deepEqual([...state.documents.keys()], [currentDocument.vectorId]);
-  assert.deepEqual([...vectorIds], [currentDocument.vectorId]);
   assert.notEqual(oldDocument.vectorId, currentDocument.vectorId);
   assert.ok(currentDocument.vectorId.length <= 64);
 });
 
-void test("D1 stale same-generation cleanup preserves the current vector", async () => {
+void test("D1 stale same-generation writes cannot replace the current document", async () => {
   const oldJob = makeJob("old-lease", "source-same");
   const currentJob = makeJob("current-lease", "source-same");
   const document = makeDocument("source-same", "same source");
@@ -101,50 +43,13 @@ void test("D1 stale same-generation cleanup preserves the current vector", async
     leaseToken: oldJob.leaseToken
   };
   const database = createDatabase(state);
-  const vectorIds = new Set<string>();
-  let signalOldWrite!: () => void;
-  let releaseOldWrite!: () => void;
-  const oldWriteStarted = new Promise<void>((resolve) => {
-    signalOldWrite = resolve;
-  });
-  const oldWriteGate = new Promise<void>((resolve) => {
-    releaseOldWrite = resolve;
-  });
-  let delayFirstWrite = true;
-  const vectorIndex = {
-    upsert: async (vectors: ReadonlyArray<{ readonly id: string }>) => {
-      if (delayFirstWrite) {
-        delayFirstWrite = false;
-        signalOldWrite();
-        await oldWriteGate;
-      }
-      for (const vector of vectors) {
-        vectorIds.add(vector.id);
-      }
-    },
-    deleteByIds: (ids: readonly string[]) => {
-      for (const id of ids) {
-        vectorIds.delete(id);
-      }
-      return Promise.resolve();
-    }
-  } as unknown as VectorizeIndex;
-  const repository = new D1TaskMemorySearchRepository(database, vectorIndex);
-  const embedding = new Float32Array(384);
-  embedding[0] = 1;
-
-  const staleWrite = repository.persistDocuments(oldJob, [document], [embedding]);
-  await oldWriteStarted;
+  const repository = new D1TaskMemorySearchRepository(database);
+  assert.equal(await repository.persistDocuments(oldJob, [document]), true);
   state.leaseToken = currentJob.leaseToken;
-  assert.equal(
-    await repository.persistDocuments(currentJob, [document], [embedding]),
-    true
-  );
-  releaseOldWrite();
-  assert.equal(await staleWrite, false);
+  assert.equal(await repository.persistDocuments(currentJob, [document]), true);
+  assert.equal(await repository.persistDocuments(oldJob, [document]), false);
 
   assert.deepEqual([...state.documents.keys()], [document.vectorId]);
-  assert.deepEqual([...vectorIds], [document.vectorId]);
 });
 
 void test("D1 source cleanup preserves documents from the active generation", async () => {
@@ -156,24 +61,10 @@ void test("D1 source cleanup preserves documents from the active generation", as
     leaseToken: job.leaseToken
   };
   const database = createDatabase(state);
-  const vectorIds = new Set([document.vectorId]);
-  let deleteCalls = 0;
-  const vectorIndex = {
-    upsert: () => Promise.resolve(),
-    deleteByIds: (ids: readonly string[]) => {
-      deleteCalls += 1;
-      for (const id of ids) {
-        vectorIds.delete(id);
-      }
-      return Promise.resolve();
-    }
-  } as unknown as VectorizeIndex;
-  const repository = new D1TaskMemorySearchRepository(database, vectorIndex);
+  const repository = new D1TaskMemorySearchRepository(database);
 
   assert.equal(await repository.deleteSource(job), true);
-  assert.equal(deleteCalls, 0);
   assert.deepEqual([...state.documents.keys()], [document.vectorId]);
-  assert.deepEqual([...vectorIds], [document.vectorId]);
 });
 
 void test("D1 source cleanup stays within the bind limit at maximum message size", async () => {
@@ -198,29 +89,15 @@ void test("D1 source cleanup stays within the bind limit at maximum message size
     maxBoundParameters: 0
   };
   const database = createDatabase(state);
-  const vectorIds = new Set(state.documents.keys());
-  const deleteBatchSizes: number[] = [];
-  const vectorIndex = {
-    upsert: () => Promise.resolve(),
-    deleteByIds: (ids: readonly string[]) => {
-      deleteBatchSizes.push(ids.length);
-      for (const id of ids) {
-        vectorIds.delete(id);
-      }
-      return Promise.resolve();
-    }
-  } as unknown as VectorizeIndex;
-  const repository = new D1TaskMemorySearchRepository(database, vectorIndex);
+  const repository = new D1TaskMemorySearchRepository(database);
 
   assert.equal(await repository.deleteSource(job), true);
 
   assert.deepEqual([...state.documents.keys()], [currentDocument.vectorId]);
-  assert.deepEqual([...vectorIds], [currentDocument.vectorId]);
-  assert.deepEqual(deleteBatchSizes, [100, 100, 100, 100, 100, 100, 40]);
   assert.equal(state.maxBoundParameters, 100);
 });
 
-void test("D1 standalone indexing persists a null task without invalid Vectorize metadata", async () => {
+void test("D1 standalone indexing persists a null task", async () => {
   const job = { ...makeJob("standalone-lease"), taskId: null };
   const document = { ...makeDocument("standalone-generation", "Saved standalone text"), taskId: null };
   const state = {
@@ -228,19 +105,22 @@ void test("D1 standalone indexing persists a null task without invalid Vectorize
     generationToken: job.generationToken,
     leaseToken: job.leaseToken
   };
-  const upsert = test.mock.fn<VectorizeIndex["upsert"]>(() =>
-    Promise.resolve({ count: 1, ids: [document.vectorId] })
-  );
-  const repository = new D1TaskMemorySearchRepository(
-    createDatabase(state),
-    { upsert } as unknown as VectorizeIndex
-  );
-  assert.equal(await repository.persistDocuments(job, [document], [new Float32Array(384)]), true);
+  const repository = new D1TaskMemorySearchRepository(createDatabase(state));
+  assert.equal(await repository.persistDocuments(job, [document]), true);
   assert.equal(state.documents.get(document.vectorId)?.taskId, null);
-  assert.deepEqual(upsert.mock.calls[0]?.arguments[0][0]?.metadata, {
-    sessionId: "session-1",
-    sourceType: "message"
+});
+
+void test("D1 applies task and session filters in SQL before its limit", async () => {
+  const database = createDatabase({
+    documents: new Map(),
+    generationToken: "current-generation",
+    leaseToken: "current-lease"
   });
+  const repository = new D1TaskMemorySearchRepository(database);
+  assert.deepEqual(await repository.lexicalSearch("filtermarker", 1, {
+    taskId: "task-filter",
+    sessionId: "session-filter"
+  }), []);
 });
 
 type FakeRepositoryState = {
@@ -289,7 +169,13 @@ class FakeD1Statement {
     );
   }
 
-  public all(): Promise<{ readonly results: ReadonlyArray<{ readonly vector_id: string }> }> {
+  public all(): Promise<{ readonly results: readonly unknown[] }> {
+    if (this.query.includes("task_memory_search_fts MATCH")) {
+      assert.match(this.query, /WHERE task_memory_search_fts MATCH \? AND d\.task_id = \? AND d\.session_id = \?/u);
+      assert.match(this.query, /d\.session_id = \?[\s\S]*ORDER BY[\s\S]*LIMIT \?/u);
+      assert.deepEqual(this.values, ["filtermarker", "task-filter", "session-filter", 1]);
+      return Promise.resolve({ results: [] });
+    }
     assert.match(this.query, /^SELECT vector_id/);
     const [messageId] = this.values;
     const results = [...this.state.documents.values()]
@@ -354,7 +240,6 @@ function createDatabase(state: FakeRepositoryState): D1Database {
         assert.ok(taskId == null || typeof taskId === "string");
         state.documents.set(String(vectorId), {
           body: String(body),
-          embeddingText: "",
           messageId: String(messageId),
           messageOrdinal: Number(messageOrdinal),
           messageRole: String(messageRole),
@@ -391,7 +276,6 @@ function makeDocument(
 ): TaskMemoryIndexDocument {
   return {
     body,
-    embeddingText: body,
     messageId: "message-1",
     messageOrdinal: 0,
     messageRole: "user",

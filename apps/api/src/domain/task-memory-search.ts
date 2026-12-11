@@ -10,7 +10,12 @@ export type {
   TaskMemorySearchSourceType
 } from "@tasker/core";
 
-export type TaskMemorySearchInput = {
+export type TaskMemorySearchFilters = {
+  readonly sessionId?: string;
+  readonly taskId?: string;
+};
+
+export type TaskMemorySearchInput = TaskMemorySearchFilters & {
   readonly limit: number;
   readonly query: string;
 };
@@ -53,7 +58,6 @@ export type TaskMemoryIndexSource =
 
 export type TaskMemoryIndexDocument = {
   readonly body: string;
-  readonly embeddingText: string;
   readonly messageId: string | null;
   readonly messageOrdinal: number | null;
   readonly messageRole: string | null;
@@ -70,7 +74,6 @@ export type TaskMemorySearchCandidate = {
   readonly messageOrdinal: number | null;
   readonly messageRole: string | null;
   readonly parentTaskId: string | null;
-  readonly semanticSimilarity: number | null;
   readonly sessionId: string | null;
   readonly sessionSourceUrl: string | null;
   readonly sessionTitle: string | null;
@@ -102,20 +105,11 @@ export type TaskMemorySearchRepository = {
   ) => TaskMemoryMaybePromise<TaskMemoryIndexSource | null>;
   readonly lexicalSearch: (
     expression: string,
-    limit: number
+    limit: number,
+    filters?: TaskMemorySearchFilters
   ) => TaskMemoryMaybePromise<readonly TaskMemorySearchCandidate[]>;
   readonly persistDocuments: (
     job: TaskMemorySearchJob,
-    documents: readonly TaskMemoryIndexDocument[],
-    embeddings: readonly Float32Array[]
+    documents: readonly TaskMemoryIndexDocument[]
   ) => TaskMemoryMaybePromise<boolean>;
-  readonly vectorSearch: (
-    embedding: Float32Array,
-    limit: number
-  ) => TaskMemoryMaybePromise<readonly TaskMemorySearchCandidate[]>;
-};
-
-export type TaskMemoryEmbeddingProvider = {
-  readonly model: string;
-  readonly embed: (texts: readonly string[]) => Promise<readonly Float32Array[]>;
 };

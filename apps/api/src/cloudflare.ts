@@ -308,6 +308,9 @@ app.all("/api/*", (c) => c.json({ error: "Endpoint unavailable in hosted Tasker"
 
 app.notFound((c) => c.env.ASSETS.fetch(c.req.raw));
 
+/** Jobs indexed per minute-cron tick; large enough to clear a bulk transcript backfill in minutes. */
+const SCHEDULED_INDEX_BATCH_SIZE = 48;
+
 const worker = {
   fetch: (request: Request, env: Bindings, context?: WorkerExecutionContext) =>
     app.fetch(request, env, context),
@@ -319,7 +322,7 @@ const worker = {
     const search = new TaskMemorySearchService(
       new D1TaskMemorySearchRepository(env.DB)
     );
-    context.waitUntil(search.processPendingJobs(16));
+    context.waitUntil(search.processPendingJobs(SCHEDULED_INDEX_BATCH_SIZE));
   }
 };
 

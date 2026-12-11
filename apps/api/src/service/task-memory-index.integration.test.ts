@@ -176,6 +176,28 @@ void test("SQLite applies session filters before the lexical result limit", asyn
   }
 });
 
+void test("search finds passages matching only some terms when no passage has them all", async () => {
+  const { databasePath, directory } = await createSearchDatabase("ordinal index is not unique");
+  const database = new SqliteDatabase(databasePath);
+  const repository = new SqliteTaskMemorySearchRepository(databasePath);
+  const search = new TaskMemorySearchService(repository);
+  try {
+    database.prepare("INSERT INTO session_messages (id, session_id, external_id, ordinal, role, text, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run("message-dedupe", "session-search", "external-dedupe", 1, "assistant", "dedupe key is session and external id", "dedupe");
+    await drainIndex(search, repository);
+
+    assert.deepEqual(repository.lexicalSearch(toFtsExpression("ordinal duplicate dedupe"), 10), []);
+    const response = await search.search({ limit: 5, query: "ordinal duplicate dedupe" });
+    assert.equal(response.results.length, 1);
+    assert.equal(response.results[0]?.sessionId, "session-search");
+    assert.equal(response.results[0].sourceType, "message");
+  } finally {
+    database.close();
+    repository.close();
+    await rm(directory, { force: true, recursive: true });
+  }
+});
+
 async function drainIndex(search: TaskMemorySearchService, repository: SqliteTaskMemorySearchRepository): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (repository.getIndexStatus().pendingJobs === 0) {return;}

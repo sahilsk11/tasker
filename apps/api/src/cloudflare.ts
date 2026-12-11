@@ -22,6 +22,7 @@ import {
   parseSessionContext
 } from "./command/task-session.command.js";
 import { parseCreateTaskInput, parseUpdateTaskInput } from "./command/task.command.js";
+import { hasValidApiKey, unauthorized } from "./auth/api-key.js";
 import { handleTaskHistoryMcp } from "./mcp/index.js";
 import type { Database } from "./db/schema.js";
 import { D1TaskActionRepository } from "./repository/d1-task-action.repository.js";
@@ -54,6 +55,13 @@ type Bindings = {
   readonly TASKER_MCP_ACCESS_AUD?: string;
   /** Hostname served exclusively by the MCP endpoint. */
   readonly TASKER_MCP_HOSTNAME?: string;
+  /** Worker secret: shared bearer key for non-interactive API and MCP clients. */
+  readonly TASKER_API_KEY?: string;
+  /**
+   * Hostname that is not behind Cloudflare Access. It serves only /api/* and /mcp,
+   * and every request must carry `Authorization: Bearer <TASKER_API_KEY>`.
+   */
+  readonly TASKER_API_KEY_HOSTNAME?: string;
 };
 
 type Variables = {
@@ -117,10 +125,21 @@ function getOptionalExecutionContext(
   }
 }
 
+// The key hostname bypasses Access, so the Worker authenticates every request
+// itself. It serves only /api/* and /mcp (which checks the key in its handler).
 // The MCP hostname has its own Access application, so it may reach only /mcp.
 // The REST API and its Access policy live on the main hostname.
 app.use("*", async (c, next) => {
   const url = new URL(c.req.url);
+  if (c.env.TASKER_API_KEY_HOSTNAME !== undefined && url.hostname === c.env.TASKER_API_KEY_HOSTNAME) {
+    if (url.pathname === "/mcp") {
+      return next();
+    }
+    if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) {
+      return c.json({ error: "Not found" }, 404);
+    }
+    return (await hasValidApiKey(c.req.raw, c.env.TASKER_API_KEY)) ? next() : unauthorized();
+  }
   const onMcpHost = c.env.TASKER_MCP_HOSTNAME !== undefined && url.hostname === c.env.TASKER_MCP_HOSTNAME;
   if (onMcpHost !== (url.pathname === "/mcp")) {
     return c.json({ error: "Not found" }, 404);
@@ -132,6 +151,7 @@ app.all("/mcp", (c) => {
   const services = createCloudServices(c.env.DB, new URL(c.req.url).origin);
   return handleTaskHistoryMcp(c.req.raw, {
     ...(c.env.TASKER_MCP_ACCESS_AUD === undefined ? {} : { accessAudience: c.env.TASKER_MCP_ACCESS_AUD }),
+    ...(c.env.TASKER_API_KEY === undefined ? {} : { apiKey: c.env.TASKER_API_KEY }),
     search: services.memorySearch,
     transcripts: services.sessionMessages
   });

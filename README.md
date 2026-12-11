@@ -111,10 +111,44 @@ Cloudflare offers resource scoping. The deploy job uses the
 The D1 baseline reflects the Node schema through migration 000016.
 Existing Node databases can be copied into D1 separately.
 
+### Authentication
+
+| Host | Fronted by | Credential |
+| --- | --- | --- |
+| `tasker.ultron.sh` | Cloudflare Access | Browser login, or the Ultron Access service token (`CF-Access-Client-Id` + `CF-Access-Client-Secret`) |
+| `tasker-mcp.ultron.sh` | Cloudflare Access (Managed OAuth) | OAuth login, or the `TASKER_MCP_ACCESS_CLIENT_ID` / `_SECRET` service token. `/mcp` only. |
+| `tasker-api.ultron.sh` | Access bypass; the Worker checks the key | `Authorization: Bearer $TASKER_API_KEY`. `/api/*` and `/mcp` only. |
+
+`TASKER_API_KEY` is one credential for non-interactive clients (agents, the
+CLI, MCP clients). The Worker compares it in constant time and answers any
+failure with a bare `401`. It never logs the header. The MCP endpoint also
+accepts the key on its Access hosts, and still accepts the Access JWT.
+
+```sh
+curl -H "Authorization: Bearer $TASKER_API_KEY" \
+  "https://tasker-api.ultron.sh/api/search?q=deploy&limit=5"
+```
+
+The key is a Worker secret, never in `wrangler.toml` or the repo. Set or
+rotate it from the 1Password item `TASKER_API_KEY` (`development agents` and
+`personal agents` vaults). A new secret takes effect without a redeploy:
+
+```sh
+op read "op://development agents/TASKER_API_KEY/credential" | \
+  pnpm --filter @tasker/api exec wrangler secret put TASKER_API_KEY
+```
+
+The host `tasker-api.ultron.sh` is attached by Wrangler (`routes` in
+`apps/api/wrangler.toml`). Its Access bypass app `tasker-api` lives in the
+Cloudflare Terraform repo. Without the bypass, Access rejects bearer-only
+requests at the edge. With no `TASKER_API_KEY` set, the host fails closed
+with `401`.
+
 ### Register a session from an agent
 
-Send both `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers using
-the Ultron Access service token. Tasker uses Cloudflare Access for API auth.
+Authenticate with `Authorization: Bearer $TASKER_API_KEY` against
+`tasker-api.ultron.sh`, or send the Access service token headers against
+`tasker.ultron.sh` (see Authentication above).
 
 1. Create a task with `POST /api/tasks` and a JSON body containing `title`
    and an optional `description`.

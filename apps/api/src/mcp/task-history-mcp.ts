@@ -5,6 +5,7 @@ import { NotFoundError } from "../service/errors.js";
 import type { TaskMemorySearchService } from "../service/task-memory-search.js";
 import type { TaskSessionMessageService } from "../service/task-session-message.service.js";
 import { safeSessionUrl } from "../domain/task-session.js";
+import { isValidApiKey, readBearerToken, unauthorized } from "../auth/api-key.js";
 import { createAccessAssertionVerifier, type AccessAssertionVerifier } from "./access.js";
 
 const MAX_TOOL_RESULTS = 20;
@@ -14,6 +15,8 @@ const MCP_SERVER_VERSION = "1.0.0";
 
 export type TaskHistoryMcpOptions = {
   readonly accessAudience?: string;
+  /** TASKER_API_KEY. A request with a bearer Authorization header is authenticated by this key alone. */
+  readonly apiKey?: string;
   readonly search: Pick<TaskMemorySearchService, "search">;
   readonly transcripts: Pick<TaskSessionMessageService, "readAround" | "listMessages">;
   /** Resolver seam for tests. JWT signature, issuer, algorithm, expiry, and audience checks remain enforced. */
@@ -38,7 +41,7 @@ const readAnnotations = {
   openWorldHint: false
 };
 
-/** Handles one stateless MCP Streamable HTTP request after validating Cloudflare Access. */
+/** Handles one stateless MCP Streamable HTTP request after validating a bearer API key or Cloudflare Access. */
 export async function handleTaskHistoryMcp(
   request: Request,
   options: TaskHistoryMcpOptions
@@ -47,12 +50,22 @@ export async function handleTaskHistoryMcp(
     return noStoreJson({ error: "Origin must match request origin" }, 403);
   }
 
+  // Access Managed OAuth clients may also send a bearer token, so a bearer that is
+  // not our key falls through to the Access assertion check instead of failing outright.
+  const bearer = readBearerToken(request.headers.get("authorization"));
+  if (bearer != null && await isValidApiKey(bearer, options.apiKey)) {
+    return serve(request, options);
+  }
+  const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (bearer != null && (assertion == null || assertion.length === 0)) {
+    return unauthorized();
+  }
+
   const audience = options.accessAudience;
   if (audience == null || audience.trim().length === 0) {
     return noStoreJson({ error: "Task history MCP authentication is not configured" }, 503);
   }
 
-  const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
   if (assertion == null || assertion.length === 0) {
     return noStoreJson({ error: "Missing Cloudflare Access assertion" }, 401);
   }
@@ -66,6 +79,10 @@ export async function handleTaskHistoryMcp(
     return noStoreJson({ error: "Invalid Cloudflare Access assertion" }, 401);
   }
 
+  return serve(request, options);
+}
+
+async function serve(request: Request, options: TaskHistoryMcpOptions): Promise<Response> {
   const transport = new WebStandardStreamableHTTPServerTransport({
     enableJsonResponse: true
   });

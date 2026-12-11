@@ -264,3 +264,29 @@ void test("search validates query and bounds optional filters and limits", async
   assert.deepEqual(calls, [{ query: "short query", sessionId: "session-9", limit: 20 }]);
   assert.equal((await json(response)).result.isError, undefined);
 });
+
+void test("a bearer API key authenticates MCP without an Access assertion", async () => {
+  const apiKey = "mcp-test-api-key-".repeat(3);
+  const call = (authorization?: string, accessJwt?: string, withKey = true) =>
+    handleTaskHistoryMcp(new Request("https://tasker.test/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(authorization === undefined ? {} : { authorization }),
+        ...(accessJwt === undefined ? {} : { "Cf-Access-Jwt-Assertion": accessJwt })
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })
+    }), options({ ...(withKey ? { apiKey } : {}) }));
+
+  assert.equal((await call(`Bearer ${apiKey}`)).status, 200);
+  assert.equal((await call("Bearer wrong-key")).status, 401);
+  assert.equal(await (await call("Bearer wrong-key")).text(), "");
+  assert.equal((await call(`Basic ${apiKey}`)).status, 401);
+  assert.equal((await call()).status, 401);
+  assert.equal((await call(`Bearer ${apiKey}`, undefined, false)).status, 401);
+  // The Access path keeps working, including when an OAuth client also sends its own bearer.
+  assert.equal((await call(undefined, await assertion())).status, 200);
+  assert.equal((await call("Bearer oauth-access-token", await assertion())).status, 200);
+  assert.equal((await call("Bearer oauth-access-token", "not-a-jwt")).status, 401);
+});

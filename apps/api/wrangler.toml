@@ -5,13 +5,19 @@ compatibility_flags = ["nodejs_compat"]
 account_id = "0aac5310338965632a15a7a52173813a"
 workers_dev = false
 preview_urls = false
-routes = [{ pattern = "tasker.ultron.sh", custom_domain = true }]
+routes = [
+  { pattern = "tasker.ultron.sh", custom_domain = true },
+  { pattern = "tasker-mcp.ultron.sh", custom_domain = true }
+]
+
+[vars]
+TASKER_MCP_HOSTNAME = "tasker-mcp.ultron.sh"
 
 [assets]
 directory = "../web/dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api", "/api/*", "/health"]
+run_worker_first = ["/api", "/api/*", "/health", "/mcp"]
 
 [[d1_databases]]
 binding = "DB"

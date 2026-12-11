@@ -22,6 +22,7 @@ import {
   parseSessionContext
 } from "./command/task-session.command.js";
 import { parseCreateTaskInput, parseUpdateTaskInput } from "./command/task.command.js";
+import { handleTaskHistoryMcp } from "./mcp/index.js";
 import type { Database } from "./db/schema.js";
 import { D1TaskActionRepository } from "./repository/d1-task-action.repository.js";
 import { parseTaskActionCatalog } from "./task-actions/catalog.js";
@@ -49,6 +50,10 @@ import { TaskService } from "./service/task.service.js";
 type Bindings = {
   readonly ASSETS: { readonly fetch: (request: Request) => Promise<Response> };
   readonly DB: D1Database;
+  /** Cloudflare Access audience tag for the MCP application; unset disables MCP auth. */
+  readonly TASKER_MCP_ACCESS_AUD?: string;
+  /** Hostname served exclusively by the MCP endpoint. */
+  readonly TASKER_MCP_HOSTNAME?: string;
 };
 
 type Variables = {
@@ -111,6 +116,26 @@ function getOptionalExecutionContext(
     return undefined;
   }
 }
+
+// The MCP hostname has its own Access application, so it may reach only /mcp.
+// The REST API and its Access policy live on the main hostname.
+app.use("*", async (c, next) => {
+  const url = new URL(c.req.url);
+  const onMcpHost = c.env.TASKER_MCP_HOSTNAME !== undefined && url.hostname === c.env.TASKER_MCP_HOSTNAME;
+  if (onMcpHost !== (url.pathname === "/mcp")) {
+    return c.json({ error: "Not found" }, 404);
+  }
+  return next();
+});
+
+app.all("/mcp", (c) => {
+  const services = createCloudServices(c.env.DB, new URL(c.req.url).origin);
+  return handleTaskHistoryMcp(c.req.raw, {
+    ...(c.env.TASKER_MCP_ACCESS_AUD === undefined ? {} : { accessAudience: c.env.TASKER_MCP_ACCESS_AUD }),
+    search: services.memorySearch,
+    transcripts: services.sessionMessages
+  });
+});
 
 api.use("*", async (c, next) => {
   c.header("Cache-Control", "no-store");

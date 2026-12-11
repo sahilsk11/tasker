@@ -169,7 +169,7 @@ class FakeD1Statement {
     );
   }
 
-  public all<T = unknown>(): Promise<{ readonly results: ReadonlyArray<T> }> {
+  public all(): Promise<{ readonly results: readonly unknown[] }> {
     if (this.query.includes("task_memory_search_fts MATCH")) {
       assert.match(this.query, /WHERE task_memory_search_fts MATCH \? AND d\.task_id = \? AND d\.session_id = \?/u);
       assert.match(this.query, /d\.session_id = \?[\s\S]*ORDER BY[\s\S]*LIMIT \?/u);
@@ -181,7 +181,7 @@ class FakeD1Statement {
     const results = [...this.state.documents.values()]
       .filter((document) => document.messageId === messageId)
       .map((document) => ({ vector_id: document.vectorId }));
-    return Promise.resolve({ results: results as unknown as ReadonlyArray<T> });
+    return Promise.resolve({ results });
   }
 
   public run(): Promise<{ readonly meta: { readonly changes: number } }> {

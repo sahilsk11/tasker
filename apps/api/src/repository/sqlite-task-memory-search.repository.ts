@@ -195,9 +195,6 @@ implements TaskMemorySearchRepository {
         return false;
       }
       for (const document of documents) {
-        if (document == null) {
-          throw new Error("Search document batch is incomplete");
-        }
         insertDocument.run(
           document.vectorId,
           document.taskId,
@@ -270,7 +267,7 @@ implements TaskMemorySearchRepository {
     filters: TaskMemorySearchFilters = {}
   ): readonly TaskMemorySearchCandidate[] {
     const predicates = ["task_memory_search_fts MATCH ?"];
-    const parameters: (number | string)[] = [expression];
+    const parameters: Array<number | string> = [expression];
     if (filters.taskId !== undefined) {
       predicates.push("d.task_id = ?");
       parameters.push(filters.taskId);

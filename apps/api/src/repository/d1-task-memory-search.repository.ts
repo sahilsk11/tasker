@@ -309,7 +309,7 @@ implements TaskMemorySearchRepository {
     filters: TaskMemorySearchFilters = {}
   ): Promise<readonly TaskMemorySearchCandidate[]> {
     const predicates = ["task_memory_search_fts MATCH ?"];
-    const parameters: (number | string)[] = [expression];
+    const parameters: Array<number | string> = [expression];
     if (filters.taskId !== undefined) {
       predicates.push("d.task_id = ?");
       parameters.push(filters.taskId);

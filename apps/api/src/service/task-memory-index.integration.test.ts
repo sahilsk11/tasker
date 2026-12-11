@@ -178,7 +178,7 @@ void test("SQLite applies session filters before the lexical result limit", asyn
 
 async function drainIndex(search: TaskMemorySearchService, repository: SqliteTaskMemorySearchRepository): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (repository.getIndexStatus().pendingJobs === 0) return;
+    if (repository.getIndexStatus().pendingJobs === 0) {return;}
     await search.processPendingJobs(8);
   }
   assert.fail("Search index jobs did not drain");
@@ -191,7 +191,7 @@ async function createSearchDatabase(initialMessage: string, taskId: string | nul
   const database = new SqliteDatabase(databasePath);
   try {
     database.pragma("foreign_keys = ON");
-    if (taskId != null) database.prepare("INSERT INTO tasks (id, title) VALUES (?, ?)").run(taskId, "Existing Task");
+    if (taskId != null) {database.prepare("INSERT INTO tasks (id, title) VALUES (?, ?)").run(taskId, "Existing Task");}
     database.prepare("INSERT INTO sessions (id, task_id, provider, display_title) VALUES (?, ?, ?, ?)").run("session-search", taskId, "codex", "Existing Session");
     database.prepare("INSERT INTO session_messages (id, session_id, external_id, ordinal, role, text, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?)").run("message-search", "session-search", "external-search", 0, "user", initialMessage, "initial");
   } finally {

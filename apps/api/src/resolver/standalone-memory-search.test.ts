@@ -38,7 +38,7 @@ for (const routePrefix of ["", "/api"]) {
       let result: TaskMemorySearchResponse | undefined;
       for (let attempt = 0; attempt < 100; attempt += 1) {
         result = await request<TaskMemorySearchResponse>("/search?q=standalonewiremarker&limit=10");
-        if (result.results.length === 6) break;
+        if (result.results.length === 6) {break;}
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       assert.ok(result);

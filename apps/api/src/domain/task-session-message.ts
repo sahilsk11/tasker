@@ -1,7 +1,9 @@
 import type { SessionMessage } from "@tasker/core";
-import type { TaskSessionId } from "./task-session.js";
+import type { TaskSession, TaskSessionId } from "./task-session.js";
 
 export type TaskSessionMessageId = string;
+
+export const MAX_TASK_SESSION_MESSAGES_AROUND = 500;
 
 export type TaskSessionMessageRole = SessionMessage["role"];
 
@@ -46,4 +48,10 @@ export type ListTaskSessionMessagesOptions = {
 export type TaskSessionMessagesPage = {
   readonly messages: readonly TaskSessionMessage[];
   readonly nextAfter: number | null;
+};
+
+/** A bounded window of original transcript turns, centered on an exact message. */
+export type TaskSessionMessagesAround = {
+  readonly messages: readonly TaskSessionMessage[];
+  readonly session: TaskSession;
 };

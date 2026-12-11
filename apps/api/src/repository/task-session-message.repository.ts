@@ -50,6 +50,11 @@ export type TaskSessionMessageRepository = {
     options?: AppendSessionMessagesOptions
   ) => Promise<AppendSessionMessagesResult>;
   readonly getHead: (sessionId: TaskSessionId) => Promise<TaskSessionMessagesHead>;
+  readonly readAround: (
+    sessionId: TaskSessionId,
+    messageId: string,
+    limit: number
+  ) => Promise<readonly TaskSessionMessage[]>;
   readonly listBySessionId: (
     sessionId: TaskSessionId,
     options?: ListTaskSessionMessagesOptions
@@ -149,6 +154,92 @@ export class SqliteTaskSessionMessageRepository
       lastExternalId: latestRow.external_id,
       lastOrdinal: latestRow.ordinal
     };
+  }
+
+  public async readAround(
+    sessionId: TaskSessionId,
+    messageId: string,
+    limit: number
+  ): Promise<readonly TaskSessionMessage[]> {
+    const anchor = await this.db
+      .selectFrom("session_messages")
+      .selectAll()
+      .where("session_id", "=", sessionId)
+      .where("id", "=", messageId)
+      .executeTakeFirst();
+
+    if (anchor == null) {
+      return [];
+    }
+
+    const sideLimit = limit - 1;
+    const [beforeRows, afterRows] = await Promise.all([
+      sideLimit === 0
+        ? Promise.resolve([] as TaskSessionMessageRow[])
+        : this.db
+            .selectFrom("session_messages")
+            .selectAll()
+            .where("session_id", "=", sessionId)
+            .where((eb) =>
+              eb.or([
+                eb("ordinal", "<", anchor.ordinal),
+                eb.and([
+                  eb("ordinal", "=", anchor.ordinal),
+                  eb("created_at", "<", anchor.created_at)
+                ]),
+                eb.and([
+                  eb("ordinal", "=", anchor.ordinal),
+                  eb("created_at", "=", anchor.created_at),
+                  eb("id", "<", anchor.id)
+                ])
+              ])
+            )
+            .orderBy("ordinal", "desc")
+            .orderBy("created_at", "desc")
+            .orderBy("id", "desc")
+            .limit(sideLimit)
+            .execute(),
+      sideLimit === 0
+        ? Promise.resolve([] as TaskSessionMessageRow[])
+        : this.db
+            .selectFrom("session_messages")
+            .selectAll()
+            .where("session_id", "=", sessionId)
+            .where((eb) =>
+              eb.or([
+                eb("ordinal", ">", anchor.ordinal),
+                eb.and([
+                  eb("ordinal", "=", anchor.ordinal),
+                  eb("created_at", ">", anchor.created_at)
+                ]),
+                eb.and([
+                  eb("ordinal", "=", anchor.ordinal),
+                  eb("created_at", "=", anchor.created_at),
+                  eb("id", ">", anchor.id)
+                ])
+              ])
+            )
+            .orderBy("ordinal", "asc")
+            .orderBy("created_at", "asc")
+            .orderBy("id", "asc")
+            .limit(sideLimit)
+            .execute()
+    ]);
+
+    const preferredBeforeCount = Math.floor((limit - 1) / 2);
+    let selectedBeforeCount = Math.min(preferredBeforeCount, beforeRows.length);
+    const selectedAfterCount = Math.min(limit - 1 - selectedBeforeCount, afterRows.length);
+    selectedBeforeCount = Math.min(limit - 1 - selectedAfterCount, beforeRows.length);
+    const selectedBefore = beforeRows.slice(0, selectedBeforeCount);
+    const selectedAfter = afterRows.slice(0, selectedAfterCount);
+
+    // Read a bounded number from each indexed side, then use spare slots from
+    // the opposite side when the anchor is near a boundary.
+    return [
+      ...selectedBefore.reverse(),
+      anchor,
+      ...selectedAfter
+    ].map(toTaskSessionMessage);
   }
 
   public async listBySessionId(

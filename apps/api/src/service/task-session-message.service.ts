@@ -1,9 +1,11 @@
 import type { PushSessionMessagesRequest } from "@tasker/core";
 import { createHash } from "node:crypto";
+import { MAX_TASK_SESSION_MESSAGES_AROUND } from "../domain/task-session-message.js";
 import type {
   ListTaskSessionMessagesOptions,
   PreparedTaskSessionMessage,
   PushTaskSessionMessagesResult,
+  TaskSessionMessagesAround,
   TaskSessionMessagesHead,
   TaskSessionMessagesPage
 } from "../domain/task-session-message.js";
@@ -89,6 +91,32 @@ export class TaskSessionMessageService {
   ): Promise<TaskSessionMessagesPage> {
     await this.requireSession(sessionId);
     return this.messages.listBySessionId(sessionId, options);
+  }
+
+  public async readAround(
+    sessionId: TaskSessionId,
+    messageId: string,
+    limit: number
+  ): Promise<TaskSessionMessagesAround> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_TASK_SESSION_MESSAGES_AROUND) {
+      throw new RangeError(
+        `Transcript window limit must be an integer between 1 and ${String(MAX_TASK_SESSION_MESSAGES_AROUND)}`
+      );
+    }
+
+    const session = await this.sessions.findById(sessionId);
+    if (session == null) {
+      throw new NotFoundError(`Task session ${sessionId} not found`);
+    }
+
+    const messages = await this.messages.readAround(sessionId, messageId, limit);
+    if (messages.length === 0) {
+      throw new NotFoundError(
+        `Task session message ${messageId} not found in session ${sessionId}`
+      );
+    }
+
+    return { messages, session };
   }
 
   private async requireSession(sessionId: TaskSessionId): Promise<void> {

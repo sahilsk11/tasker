@@ -10,7 +10,12 @@ export type {
   TaskMemorySearchSourceType
 } from "@tasker/core";
 
-export type TaskMemorySearchInput = {
+export type TaskMemorySearchFilters = {
+  readonly sessionId?: string;
+  readonly taskId?: string;
+};
+
+export type TaskMemorySearchInput = TaskMemorySearchFilters & {
   readonly limit: number;
   readonly query: string;
 };
@@ -102,7 +107,8 @@ export type TaskMemorySearchRepository = {
   ) => TaskMemoryMaybePromise<TaskMemoryIndexSource | null>;
   readonly lexicalSearch: (
     expression: string,
-    limit: number
+    limit: number,
+    filters?: TaskMemorySearchFilters
   ) => TaskMemoryMaybePromise<readonly TaskMemorySearchCandidate[]>;
   readonly persistDocuments: (
     job: TaskMemorySearchJob,

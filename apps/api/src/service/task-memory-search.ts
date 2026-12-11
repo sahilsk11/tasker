@@ -84,21 +84,33 @@ export class TaskMemorySearchService {
   }
 
   public async search(input: TaskMemorySearchInput): Promise<TaskMemorySearchResponse> {
-    const expression = toFtsExpression(input.query);
-    const [lexical, status] = await Promise.all([
-      this.repository.lexicalSearch(expression, SEARCH_CANDIDATE_LIMIT, {
-        ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
-        ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId })
-      }),
+    const filters = {
+      ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+      ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId })
+    };
+    const [strict, status] = await Promise.all([
+      this.repository.lexicalSearch(toFtsExpression(input.query), SEARCH_CANDIDATE_LIMIT, filters),
       this.repository.getIndexStatus()
     ]);
+    let ranked = rankCandidates(strict, input.limit);
+    // Passages are short (<=480 chars), so requiring every term in one passage often finds nothing.
+    // When exact/AND matches run short, append passages matching any term, ranked below them.
+    const looseExpression = toLooseFtsExpression(input.query);
+    if (ranked.length < input.limit && looseExpression !== null) {
+      const loose = await this.repository.lexicalSearch(looseExpression, SEARCH_CANDIDATE_LIMIT, filters);
+      const seen = new Set(strict.map((candidate) => candidate.vectorId));
+      ranked = rankCandidates(
+        [...strict, ...loose.filter((candidate) => !seen.has(candidate.vectorId))],
+        input.limit
+      );
+    }
 
     const semanticStatus = status.pendingJobs > 0 ? "indexing" : "ready";
 
     return {
       ...status,
       mode: "lexical",
-      results: rankCandidates(lexical, input.limit),
+      results: ranked,
       semanticStatus
     };
   }
@@ -168,6 +180,17 @@ export function toFtsExpression(query: string): string {
     .map((term) => `"${term.replaceAll('"', '""')}"`)
     .join(" AND ");
   return `"${phrase}" OR (${conjunction})`;
+}
+
+/** Any-term expression for the recall fallback; null when it would add nothing over the strict one. */
+export function toLooseFtsExpression(query: string): string | null {
+  const terms = [
+    ...new Set(query.match(/[\p{L}\p{N}_-]+/gu) ?? [])
+  ].filter((term) => !FTS_STOP_WORDS.has(term.toLowerCase()));
+  if (terms.length < 2) {
+    return null;
+  }
+  return terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" OR ");
 }
 
 export function chunkText(text: string): readonly string[] {
@@ -310,9 +333,14 @@ function rankCandidates(
       continue;
     }
     const prior = grouped.get(key);
-    if (prior == null || entry.score > prior.score) {
+    if (prior == null) {
       grouped.set(key, entry);
+      continue;
     }
+    // Keep the best score, but show a passage rather than a title when the session has both.
+    const best = entry.score > prior.score ? entry : prior;
+    const passage = [prior, entry].find(({ candidate }) => candidate.sourceType === "message");
+    grouped.set(key, { candidate: passage?.candidate ?? best.candidate, score: best.score });
   }
 
   const countsByTask = new Map<string, number>();

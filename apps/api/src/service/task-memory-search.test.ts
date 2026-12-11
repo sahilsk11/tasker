@@ -9,7 +9,8 @@ import type {
 import {
   chunkText,
   TaskMemorySearchService,
-  toFtsExpression
+  toFtsExpression,
+  toLooseFtsExpression
 } from "./task-memory-search.js";
 
 void test("search query parsing bounds lengths and limits", () => {
@@ -176,3 +177,67 @@ function candidate(
     ...overrides
   };
 }
+
+void test("loose FTS expressions OR the distinctive terms and skip single-term queries", () => {
+  assert.equal(
+    toLooseFtsExpression("ordinal duplicate dedupe"),
+    '"ordinal" OR "duplicate" OR "dedupe"'
+  );
+  assert.equal(toLooseFtsExpression("the and of"), null);
+  assert.equal(toLooseFtsExpression("LaunchDaemon"), null);
+  assert.equal(toLooseFtsExpression('foo"bar baz'), '"foo" OR "bar" OR "baz"');
+});
+
+void test("search falls back to any-term passages when strict matches run short", async () => {
+  const expressions: string[] = [];
+  const loose = candidate({
+    body: "ordinal index is not unique",
+    messageId: "message-loose",
+    sessionId: "session-loose",
+    sourceType: "message",
+    vectorId: "message:message-loose:0"
+  });
+  const service = new TaskMemorySearchService(repository({
+    lexicalSearch: (expression) => {
+      expressions.push(expression);
+      return expression.includes(" OR \"") && !expression.includes("(") ? [loose] : [];
+    }
+  }));
+
+  const response = await service.search({ limit: 5, query: "ordinal duplicate dedupe" });
+  assert.equal(expressions.length, 2);
+  assert.deepEqual(response.results.map((result) => result.messageId), ["message-loose"]);
+});
+
+void test("search skips the loose fallback when strict matches fill the limit", async () => {
+  let calls = 0;
+  const strict = candidate({ sessionId: "session-a", sourceType: "message", vectorId: "message:a:0", messageId: "a" });
+  const service = new TaskMemorySearchService(repository({
+    lexicalSearch: () => {
+      calls += 1;
+      return [strict];
+    }
+  }));
+  await service.search({ limit: 1, query: "first second" });
+  assert.equal(calls, 1);
+});
+
+void test("a session with title and passage hits shows the passage", async () => {
+  const title = candidate({
+    sessionId: "session-a",
+    sessionTitle: "Dedupe notes",
+    sourceType: "session_title",
+    vectorId: "session:session-a"
+  });
+  const passage = candidate({
+    body: "dedupe key is session and external id",
+    messageId: "message-a",
+    sessionId: "session-a",
+    sourceType: "message",
+    vectorId: "message:message-a:0"
+  });
+  const service = new TaskMemorySearchService(repository({ lexicalSearch: () => [title, passage] }));
+  const response = await service.search({ limit: 5, query: "dedupe" });
+  assert.equal(response.results.length, 1);
+  assert.equal(response.results[0]?.messageId, "message-a");
+});

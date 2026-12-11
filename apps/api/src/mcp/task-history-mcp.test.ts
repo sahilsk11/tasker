@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { NotFoundError } from "../service/errors.js";
-import type { TaskSession } from "../domain/task-session.js";
-import type { TaskSessionMessage } from "../domain/task-session-message.js";
+import type { RecentTaskSession, TaskSession } from "../domain/task-session.js";
+import type { TaskSessionMessage, TaskSessionTranscriptSlice } from "../domain/task-session-message.js";
 import type { TaskHistoryMcpOptions } from "./task-history-mcp.js";
-import { handleTaskHistoryMcp } from "./task-history-mcp.js";
+import { handleTaskHistoryMcp, TASK_HISTORY_MCP_INSTRUCTIONS } from "./task-history-mcp.js";
 import { createAccessAssertionVerifier, TASKER_ACCESS_ISSUER } from "./access.js";
 
 const audience = "tasker-history-test-audience";
@@ -42,6 +42,29 @@ const sampleSession: TaskSession = {
   transcriptPath: null
 };
 
+const sampleRecentSession: RecentTaskSession = {
+  createdAt: timestamp,
+  displayTitle: "Test session",
+  id: "session-1",
+  lastActivityAt: timestamp,
+  lastOrdinal: 1,
+  messageCount: 2,
+  provider: "t3",
+  sourceUrl: "https://example.test/session/1",
+  taskId: "task-1",
+  taskTitle: "Test task"
+};
+const sampleSlice: TaskSessionTranscriptSlice = {
+  hasMoreAfter: false,
+  hasMoreBefore: false,
+  lastOrdinal: 1,
+  messages: [sampleMessage],
+  nextAfterOrdinal: null,
+  nextBeforeOrdinal: null,
+  session: sampleSession,
+  totalMessages: 1
+};
+
 function options(overrides: Partial<TaskHistoryMcpOptions> = {}): TaskHistoryMcpOptions {
   return {
     accessAudience: audience,
@@ -56,6 +79,7 @@ function options(overrides: Partial<TaskHistoryMcpOptions> = {}): TaskHistoryMcp
           messageId: "message-1",
           messageOrdinal: 1,
           messageRole: "assistant",
+          occurredAt: timestamp.toISOString(),
           parentTaskId: null,
           score: 1,
           sessionId: input.sessionId ?? "session-1",
@@ -70,8 +94,8 @@ function options(overrides: Partial<TaskHistoryMcpOptions> = {}): TaskHistoryMcp
       })
     },
     transcripts: {
-      listMessages: () => Promise.resolve({ messages: [sampleMessage], nextAfter: null }),
-      readAround: () => Promise.resolve({ messages: [sampleMessage], session: sampleSession })
+      listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [sampleRecentSession] }),
+      readTranscript: () => Promise.resolve(sampleSlice)
     },
     ...overrides
   };
@@ -108,6 +132,7 @@ async function send(method: string, params: unknown, opts = options(), jwt?: str
 type RpcBody = {
   readonly result: {
     readonly content: ReadonlyArray<{ readonly text: string }>;
+    readonly instructions?: string;
     readonly isError?: boolean;
     readonly serverInfo: { readonly name: string };
     readonly tools: ReadonlyArray<{
@@ -117,9 +142,15 @@ type RpcBody = {
   };
 };
 type TranscriptPayload = {
+  readonly hasMoreAfter: boolean;
+  readonly hasMoreBefore: boolean;
+  readonly lastOrdinal: number | null;
   readonly messages: ReadonlyArray<{ readonly text: string; readonly truncated: boolean }>;
-  readonly nextAfter?: number | null;
+  readonly nextAfterOrdinal: number | null;
+  readonly nextBeforeOrdinal: number | null;
+  readonly sessionTitle: string | null;
   readonly sourceUrl?: string | null;
+  readonly totalMessages: number;
 };
 
 async function json(response: Response): Promise<RpcBody> {
@@ -130,7 +161,7 @@ function toolText(body: RpcBody): string {
   return body.result.content[0]?.text ?? "";
 }
 
-void test("stateless MCP initializes, lists exactly two read-only tools, and calls both", async () => {
+void test("stateless MCP initializes with instructions, lists three read-only tools, and calls all three", async () => {
   const init = await send("initialize", {
     protocolVersion: "2025-06-18",
     capabilities: {},
@@ -140,12 +171,38 @@ void test("stateless MCP initializes, lists exactly two read-only tools, and cal
   assert.equal(init.headers.get("cache-control"), "no-store");
   const initBody = await json(init);
   assert.equal(initBody.result.serverInfo.name, "tasker-history");
+  assert.equal(initBody.result.instructions, TASK_HISTORY_MCP_INSTRUCTIONS);
 
   const listed = await send("tools/list", {});
   const toolList = await json(listed);
-  assert.deepEqual(toolList.result.tools.map((tool) => tool.name).sort(), ["read_history", "search_history"]);
+  assert.deepEqual(
+    toolList.result.tools.map((tool) => tool.name).sort(),
+    ["list_recent_sessions", "read_history", "search_history"]
+  );
   assert.ok(toolList.result.tools.every((tool) => tool.annotations?.readOnlyHint === true));
   assert.equal(listed.headers.get("mcp-session-id"), null);
+
+  const recent = await send("tools/call", {
+    name: "list_recent_sessions",
+    arguments: { limit: 5, since: "2026-12-10T00:00:00Z" }
+  });
+  const recentResult = await json(recent);
+  assert.equal(recentResult.result.isError, undefined);
+  assert.deepEqual(JSON.parse(toolText(recentResult)), {
+    nextBefore: null,
+    sessions: [{
+      sessionId: "session-1",
+      sessionTitle: "Test session",
+      taskId: "task-1",
+      taskTitle: "Test task",
+      sourceUrl: "https://example.test/session/1",
+      provider: "t3",
+      messageCount: 2,
+      lastOrdinal: 1,
+      lastActivityAt: timestamp.toISOString(),
+      createdAt: timestamp.toISOString()
+    }]
+  });
 
   const searched = await send("tools/call", {
     name: "search_history",
@@ -158,6 +215,7 @@ void test("stateless MCP initializes, lists exactly two read-only tools, and cal
     messageId: "message-1",
     messageOrdinal: 1,
     messageRole: "assistant",
+    occurredAt: timestamp.toISOString(),
     parentTaskId: null,
     score: 1,
     sessionId: "session-1",
@@ -176,6 +234,11 @@ void test("stateless MCP initializes, lists exactly two read-only tools, and cal
   const readResult = await json(read);
   const transcript = JSON.parse(toolText(readResult)) as TranscriptPayload;
   assert.equal(transcript.sourceUrl, "https://example.test/session/1");
+  assert.equal(transcript.sessionTitle, "Test session");
+  assert.equal(transcript.totalMessages, 1);
+  assert.equal(transcript.lastOrdinal, 1);
+  assert.equal(transcript.hasMoreBefore, false);
+  assert.equal(transcript.hasMoreAfter, false);
   assert.deepEqual(transcript.messages[0], {
     id: "message-1",
     ordinal: 1,
@@ -187,30 +250,45 @@ void test("stateless MCP initializes, lists exactly two read-only tools, and cal
   });
 });
 
-void test("read_history without an anchor reads from the start and bounds oversized turns", async () => {
-  let listCall: unknown;
+void test("read_history forwards navigation options, rejects conflicting modes, and bounds oversized turns", async () => {
+  const calls: unknown[] = [];
   const longText = "a".repeat(2_100);
   const opts = options({
     transcripts: {
-      listMessages: (sessionId, requestOptions) => {
-        listCall = { sessionId, requestOptions };
-        return Promise.resolve({ messages: [{ ...sampleMessage, text: longText }], nextAfter: 100 });
-      },
-      readAround: () => Promise.resolve({ messages: [sampleMessage], session: sampleSession })
+      listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }),
+      readTranscript: (sessionId, requestOptions) => {
+        calls.push({ sessionId, requestOptions });
+        return Promise.resolve({
+          ...sampleSlice,
+          hasMoreBefore: true,
+          nextBeforeOrdinal: 10,
+          totalMessages: 50,
+          lastOrdinal: 49,
+          messages: [{ ...sampleMessage, ordinal: 10, text: longText }]
+        });
+      }
     }
   });
   const response = await send("tools/call", {
     name: "read_history",
-    arguments: { sessionId: "session-1", limit: 1 }
+    arguments: { sessionId: "session-1", beforeOrdinal: 20, limit: 1 }
   }, opts);
   const result = await json(response);
   const data = JSON.parse(toolText(result)) as TranscriptPayload;
-  assert.deepEqual(listCall, { sessionId: "session-1", requestOptions: { limit: 1 } });
+  assert.deepEqual(calls, [{ sessionId: "session-1", requestOptions: { beforeOrdinal: 20, limit: 1 } }]);
   const [first] = data.messages;
   assert.ok(first);
   assert.equal(first.text.length, 2_001);
   assert.equal(first.truncated, true);
-  assert.equal(data.nextAfter, 100);
+  assert.equal(data.hasMoreBefore, true);
+  assert.equal(data.nextBeforeOrdinal, 10);
+  assert.equal(data.totalMessages, 50);
+
+  const conflict = await send("tools/call", {
+    name: "read_history",
+    arguments: { sessionId: "session-1", from: "start", beforeOrdinal: 5 }
+  }, opts);
+  assert.equal((await json(conflict)).result.isError, true);
 });
 
 void test("not-found transcript reads are returned as MCP tool errors", async () => {
@@ -219,8 +297,8 @@ void test("not-found transcript reads are returned as MCP tool errors", async ()
     arguments: { sessionId: "missing" }
   }, options({
     transcripts: {
-      listMessages: () => Promise.reject(new Error("unexpected list")),
-      readAround: () => Promise.reject(new NotFoundError("missing"))
+      listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }),
+      readTranscript: () => Promise.reject(new NotFoundError("missing"))
     }
   }));
   const result = await json(response);
@@ -251,7 +329,7 @@ void test("Cloudflare Access verification rejects wrong audience, wrong issuer, 
   assert.equal(expired.status, 401);
 });
 
-void test("search validates query and bounds optional filters and limits", async () => {
+void test("search validates query, normalizes date filters, and rejects invalid timestamps", async () => {
   const calls: unknown[] = [];
   const opts = options({ search: { search: (input) => {
     calls.push(input);
@@ -260,7 +338,24 @@ void test("search validates query and bounds optional filters and limits", async
   const invalid = await send("tools/call", { name: "search_history", arguments: { query: "x".repeat(241) } }, opts);
   const invalidBody = await json(invalid);
   assert.equal(invalidBody.result.isError, true);
-  const response = await send("tools/call", { name: "search_history", arguments: { query: "short query", sessionId: "session-9", limit: 20 } }, opts);
-  assert.deepEqual(calls, [{ query: "short query", sessionId: "session-9", limit: 20 }]);
+  const badDate = await send("tools/call", { name: "search_history", arguments: { query: "short", since: "not-a-date" } }, opts);
+  assert.equal((await json(badDate)).result.isError, true);
+  const response = await send("tools/call", {
+    name: "search_history",
+    arguments: {
+      query: "short query",
+      sessionId: "session-9",
+      since: "2026-12-10",
+      until: "2026-12-11T12:00:00-08:00",
+      limit: 20
+    }
+  }, opts);
+  assert.deepEqual(calls, [{
+    query: "short query",
+    sessionId: "session-9",
+    since: "2026-12-10T00:00:00.000Z",
+    until: "2026-12-11T20:00:00.000Z",
+    limit: 20
+  }]);
   assert.equal((await json(response)).result.isError, undefined);
 });

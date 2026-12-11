@@ -55,3 +55,29 @@ export type TaskSessionMessagesAround = {
   readonly messages: readonly TaskSessionMessage[];
   readonly session: TaskSession;
 };
+
+export type TaskSessionMessagesBounds = {
+  readonly count: number;
+  readonly firstOrdinal: number | null;
+  readonly lastOrdinal: number | null;
+};
+
+export type ReadTaskSessionTranscriptOptions = {
+  readonly afterOrdinal?: number;
+  readonly beforeOrdinal?: number;
+  readonly from?: "end" | "start";
+  readonly limit: number;
+  readonly messageId?: string;
+};
+
+/** A navigated slice of original transcript turns with session metadata and pagination bounds. */
+export type TaskSessionTranscriptSlice = {
+  readonly hasMoreAfter: boolean;
+  readonly hasMoreBefore: boolean;
+  readonly lastOrdinal: number | null;
+  readonly messages: readonly TaskSessionMessage[];
+  readonly nextAfterOrdinal: number | null;
+  readonly nextBeforeOrdinal: number | null;
+  readonly session: TaskSession;
+  readonly totalMessages: number;
+};

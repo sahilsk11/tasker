@@ -5,11 +5,17 @@ import type {
   ListTaskSessionMessagesOptions,
   PreparedTaskSessionMessage,
   PushTaskSessionMessagesResult,
+  ReadTaskSessionTranscriptOptions,
   TaskSessionMessagesAround,
   TaskSessionMessagesHead,
-  TaskSessionMessagesPage
+  TaskSessionMessagesPage,
+  TaskSessionTranscriptSlice
 } from "../domain/task-session-message.js";
-import type { TaskSessionId } from "../domain/task-session.js";
+import type {
+  ListRecentTaskSessionsOptions,
+  RecentTaskSessionsPage,
+  TaskSessionId
+} from "../domain/task-session.js";
 import type { TaskSessionMessageRepository } from "../repository/task-session-message.repository.js";
 import type { TaskSessionRepository } from "../repository/task-session.repository.js";
 import { NotFoundError, SessionMessageConflictError } from "./errors.js";
@@ -117,6 +123,96 @@ export class TaskSessionMessageService {
     }
 
     return { messages, session };
+  }
+
+  public async listRecentSessions(
+    options: ListRecentTaskSessionsOptions = {}
+  ): Promise<RecentTaskSessionsPage> {
+    return this.sessions.listRecent(options);
+  }
+
+  public async readTranscript(
+    sessionId: TaskSessionId,
+    options: ReadTaskSessionTranscriptOptions
+  ): Promise<TaskSessionTranscriptSlice> {
+    if (
+      !Number.isSafeInteger(options.limit) ||
+      options.limit < 1 ||
+      options.limit > MAX_TASK_SESSION_MESSAGES_AROUND
+    ) {
+      throw new RangeError(
+        `Transcript window limit must be an integer between 1 and ${String(MAX_TASK_SESSION_MESSAGES_AROUND)}`
+      );
+    }
+
+    const session = await this.sessions.findById(sessionId);
+    if (session == null) {
+      throw new NotFoundError(`Task session ${sessionId} not found`);
+    }
+
+    const [bounds, messages] = await Promise.all([
+      this.messages.getBounds(sessionId),
+      this.loadTranscriptMessages(sessionId, options)
+    ]);
+
+    if (options.messageId != null && messages.length === 0) {
+      throw new NotFoundError(
+        `Task session message ${options.messageId} not found in session ${sessionId}`
+      );
+    }
+
+    const first = messages.at(0);
+    const last = messages.at(-1);
+    if (first == null || last == null) {
+      return {
+        hasMoreAfter: false,
+        hasMoreBefore: false,
+        lastOrdinal: bounds.lastOrdinal,
+        messages,
+        nextAfterOrdinal: null,
+        nextBeforeOrdinal: null,
+        session,
+        totalMessages: bounds.count
+      };
+    }
+
+    const hasMoreBefore = bounds.firstOrdinal != null && first.ordinal > bounds.firstOrdinal;
+    const hasMoreAfter = bounds.lastOrdinal != null && last.ordinal < bounds.lastOrdinal;
+
+    return {
+      hasMoreAfter,
+      hasMoreBefore,
+      lastOrdinal: bounds.lastOrdinal,
+      messages,
+      nextAfterOrdinal: hasMoreAfter ? last.ordinal : null,
+      nextBeforeOrdinal: hasMoreBefore ? first.ordinal : null,
+      session,
+      totalMessages: bounds.count
+    };
+  }
+
+  private async loadTranscriptMessages(
+    sessionId: TaskSessionId,
+    options: ReadTaskSessionTranscriptOptions
+  ) {
+    if (options.messageId != null) {
+      return this.messages.readAround(sessionId, options.messageId, options.limit);
+    }
+    if (options.afterOrdinal !== undefined) {
+      const page = await this.messages.listBySessionId(sessionId, {
+        after: options.afterOrdinal,
+        limit: options.limit
+      });
+      return page.messages;
+    }
+    if (options.beforeOrdinal !== undefined) {
+      return this.messages.listBeforeOrdinal(sessionId, options.beforeOrdinal, options.limit);
+    }
+    if (options.from === "start") {
+      const page = await this.messages.listBySessionId(sessionId, { limit: options.limit });
+      return page.messages;
+    }
+    return this.messages.listLatest(sessionId, options.limit);
   }
 
   private async requireSession(sessionId: TaskSessionId): Promise<void> {

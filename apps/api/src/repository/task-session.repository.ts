@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { Kysely } from "kysely";
+import { sql, type Kysely } from "kysely";
 import type { Database, TaskSessionRow } from "../db/schema.js";
 import type {
   ClaimTaskSessionInput,
   CreateSessionInput,
+  ListRecentTaskSessionsOptions,
+  RecentTaskSession,
+  RecentTaskSessionsPage,
   SessionContext,
   SessionProvider,
   TaskSession
@@ -52,6 +55,7 @@ export type TaskSessionRepository = {
   ) => Promise<readonly TaskSession[]>;
   readonly updateContextById: (sessionId: string, input: SessionContext) => Promise<TaskSession | null>;
   readonly listByTaskId: (taskId: TaskId) => Promise<readonly TaskSession[]>;
+  readonly listRecent: (options?: ListRecentTaskSessionsOptions) => Promise<RecentTaskSessionsPage>;
 };
 
 export class SqliteTaskSessionRepository implements TaskSessionRepository {
@@ -269,6 +273,88 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
 
     return rows.map(toTaskSession);
   }
+
+  public async listRecent(
+    options: ListRecentTaskSessionsOptions = {}
+  ): Promise<RecentTaskSessionsPage> {
+    const limit = options.limit ?? 10;
+    const predicates = [sql`s.claimed_at IS NOT NULL`];
+    if (options.taskId !== undefined) {
+      predicates.push(sql`s.task_id = ${options.taskId}`);
+    }
+    if (options.since !== undefined) {
+      predicates.push(sql`COALESCE(m.last_message_at, s.created_at) >= ${options.since}`);
+    }
+    if (options.before !== undefined) {
+      predicates.push(sql`COALESCE(m.last_message_at, s.created_at) < ${options.before}`);
+    }
+
+    const result = await sql<RecentSessionRow>`
+      SELECT
+        s.id,
+        s.display_title,
+        s.source_url,
+        s.provider,
+        s.task_id,
+        t.title AS task_title,
+        s.created_at,
+        COALESCE(m.message_count, 0) AS message_count,
+        m.last_ordinal,
+        COALESCE(m.last_message_at, s.created_at) AS last_activity_at
+      FROM sessions AS s
+      LEFT JOIN tasks AS t ON t.id = s.task_id
+      LEFT JOIN (
+        SELECT
+          session_id,
+          COUNT(*) AS message_count,
+          MAX(ordinal) AS last_ordinal,
+          MAX(COALESCE(occurred_at, created_at)) AS last_message_at
+        FROM session_messages
+        GROUP BY session_id
+      ) AS m ON m.session_id = s.id
+      WHERE ${sql.join(predicates, sql` AND `)}
+      ORDER BY last_activity_at DESC, s.id DESC
+      LIMIT ${limit + 1}
+    `.execute(this.db);
+
+    const hasMore = result.rows.length > limit;
+    const pageRows = hasMore ? result.rows.slice(0, limit) : result.rows;
+    const sessions = pageRows.map(toRecentTaskSession);
+    const lastSession = sessions.at(-1);
+
+    return {
+      nextBefore: hasMore && lastSession != null ? lastSession.lastActivityAt.toISOString() : null,
+      sessions
+    };
+  }
+}
+
+type RecentSessionRow = {
+  readonly created_at: string;
+  readonly display_title: string | null;
+  readonly id: string;
+  readonly last_activity_at: string;
+  readonly last_ordinal: number | string | null;
+  readonly message_count: number | string;
+  readonly provider: string;
+  readonly source_url: string | null;
+  readonly task_id: string | null;
+  readonly task_title: string | null;
+};
+
+function toRecentTaskSession(row: RecentSessionRow): RecentTaskSession {
+  return {
+    createdAt: new Date(row.created_at),
+    displayTitle: row.display_title,
+    id: row.id,
+    lastActivityAt: new Date(row.last_activity_at),
+    lastOrdinal: row.last_ordinal == null ? null : Number(row.last_ordinal),
+    messageCount: Number(row.message_count),
+    provider: row.provider,
+    sourceUrl: safeSessionUrl(row.source_url),
+    taskId: row.task_id,
+    taskTitle: row.task_title
+  };
 }
 
 function toInsertRow(input: CreateSessionInput) {

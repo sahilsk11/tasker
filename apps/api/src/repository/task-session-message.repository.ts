@@ -11,6 +11,7 @@ import type {
   ListTaskSessionMessagesOptions,
   PreparedTaskSessionMessage,
   TaskSessionMessage,
+  TaskSessionMessagesBounds,
   TaskSessionMessagesHead,
   TaskSessionMessagesPage
 } from "../domain/task-session-message.js";
@@ -49,7 +50,17 @@ export type TaskSessionMessageRepository = {
     messages: readonly PreparedTaskSessionMessage[],
     options?: AppendSessionMessagesOptions
   ) => Promise<AppendSessionMessagesResult>;
+  readonly getBounds: (sessionId: TaskSessionId) => Promise<TaskSessionMessagesBounds>;
   readonly getHead: (sessionId: TaskSessionId) => Promise<TaskSessionMessagesHead>;
+  readonly listBeforeOrdinal: (
+    sessionId: TaskSessionId,
+    beforeOrdinal: number,
+    limit: number
+  ) => Promise<readonly TaskSessionMessage[]>;
+  readonly listLatest: (
+    sessionId: TaskSessionId,
+    limit: number
+  ) => Promise<readonly TaskSessionMessage[]>;
   readonly readAround: (
     sessionId: TaskSessionId,
     messageId: string,
@@ -126,6 +137,25 @@ export class SqliteTaskSessionMessageRepository
         total
       };
     });
+  }
+
+  public async getBounds(sessionId: TaskSessionId): Promise<TaskSessionMessagesBounds> {
+    const row = await this.db
+      .selectFrom("session_messages")
+      .select((eb) => [
+        eb.fn.countAll<number | string>().as("count"),
+        eb.fn.min<number | string | null>("ordinal").as("first_ordinal"),
+        eb.fn.max<number | string | null>("ordinal").as("last_ordinal")
+      ])
+      .where("session_id", "=", sessionId)
+      .executeTakeFirstOrThrow();
+
+    const count = Number(row.count);
+    return {
+      count,
+      firstOrdinal: count === 0 || row.first_ordinal == null ? null : Number(row.first_ordinal),
+      lastOrdinal: count === 0 || row.last_ordinal == null ? null : Number(row.last_ordinal)
+    };
   }
 
   public async getHead(sessionId: TaskSessionId): Promise<TaskSessionMessagesHead> {
@@ -270,6 +300,42 @@ export class SqliteTaskSessionMessageRepository
       messages: pageRows.map(toTaskSessionMessage),
       nextAfter: hasMore && lastRow != null ? lastRow.ordinal : null
     };
+  }
+
+  public async listBeforeOrdinal(
+    sessionId: TaskSessionId,
+    beforeOrdinal: number,
+    limit: number
+  ): Promise<readonly TaskSessionMessage[]> {
+    const rows = await this.db
+      .selectFrom("session_messages")
+      .selectAll()
+      .where("session_id", "=", sessionId)
+      .where("ordinal", "<", beforeOrdinal)
+      .orderBy("ordinal", "desc")
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
+      .limit(limit)
+      .execute();
+
+    return rows.reverse().map(toTaskSessionMessage);
+  }
+
+  public async listLatest(
+    sessionId: TaskSessionId,
+    limit: number
+  ): Promise<readonly TaskSessionMessage[]> {
+    const rows = await this.db
+      .selectFrom("session_messages")
+      .selectAll()
+      .where("session_id", "=", sessionId)
+      .orderBy("ordinal", "desc")
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
+      .limit(limit)
+      .execute();
+
+    return rows.reverse().map(toTaskSessionMessage);
   }
 
   private async appendBatchWithD1(

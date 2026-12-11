@@ -232,23 +232,20 @@ unlinking, and renaming a conversation reindexes its context without copying
 its messages. The UI shows task navigation only when a task exists.
 
 SQLite migration 000022 / D1 migration 0007 queues titles and messages already
-saved in standalone sessions. Existing linked search documents, vector IDs,
-and pending jobs are preserved. The regular bounded background worker drains
-the backfill; deploying does not synchronously embed the whole archive.
+saved in standalone sessions. Existing linked search documents and pending
+jobs are preserved. The regular bounded background worker drains the backfill;
+deploying does not synchronously rebuild the whole archive.
 
-The local API uses SQLite FTS5 plus `sqlite-vec` and the
-`Xenova/bge-small-en-v1.5` model. The model is downloaded and cached on first
-use; embeddings stay local. The hosted Worker uses Cloudflare Workers AI
-(`@cf/baai/bge-small-en-v1.5`) and Vectorize. Hosted saved-message text is sent
-to Workers AI to create embeddings; Vectorize stores those embeddings. The
-main-branch deploy workflow provisions the 384-dimensional Vectorize index
-before deploying.
+Search uses SQLite FTS5 keyword indexing in both the local API and hosted
+Worker. The local and hosted APIs return the same lexical search mode.
+The response keeps the existing `semanticStatus` field for callers and reports
+`ready` or `indexing` while keyword indexing proceeds.
 
 Task/session/message writes and migration backfills enqueue durable indexing
 jobs. Local indexing runs in the API process; the Worker drains hosted jobs
 after writes and on its scheduled trigger. While indexing is pending, search
-reports that state and the web UI refreshes results. If semantic inference or
-vector search is unavailable, the API reports a lexical-only degraded result.
+reports that state and the web UI refreshes results. Search indexing and
+queries require no embedding model or vector service.
 
 ## Search evaluation
 

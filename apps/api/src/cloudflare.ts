@@ -1,5 +1,4 @@
 import type { D1Database } from "@cloudflare/workers-types";
-import type { VectorizeIndex } from "@cloudflare/workers-types";
 import { Hono } from "hono";
 import { Kysely } from "kysely";
 import { D1Dialect } from "kysely-d1";
@@ -30,9 +29,7 @@ import { SqliteTaskArtifactRepository } from "./repository/task-artifact.reposit
 import { SqliteTaskPullRequestRepository } from "./repository/task-pull-request.repository.js";
 import { SqliteTaskSessionMessageRepository } from "./repository/task-session-message.repository.js";
 import {
-  D1TaskMemorySearchRepository,
-  WorkersAiTaskMemoryEmbeddings,
-  type WorkersAiBinding
+  D1TaskMemorySearchRepository
 } from "./repository/d1-task-memory-search.repository.js";
 import { SqliteTaskSessionRepository } from "./repository/task-session.repository.js";
 import { SqliteTaskTicketRepository } from "./repository/task-ticket.repository.js";
@@ -50,10 +47,8 @@ import { TaskMemorySearchService } from "./service/task-memory-search.js";
 import { TaskService } from "./service/task.service.js";
 
 type Bindings = {
-  readonly AI?: WorkersAiBinding;
   readonly ASSETS: { readonly fetch: (request: Request) => Promise<Response> };
   readonly DB: D1Database;
-  readonly MEMORY?: VectorizeIndex;
 };
 
 type Variables = {
@@ -68,24 +63,16 @@ const actionCatalog = parseTaskActionCatalog(taskActions);
 
 function createCloudServices(
   binding: D1Database,
-  origin: string,
-  ai: WorkersAiBinding | undefined,
-  vectorIndex: VectorizeIndex | undefined
+  origin: string
 ): Variables {
   const db = new Kysely<Database>({ dialect: new D1Dialect({ database: binding }) });
   const sessions = new SqliteTaskSessionRepository(db);
   const sessionMessagesRepo = new SqliteTaskSessionMessageRepository(db, {
     d1: binding
   });
-  const searchRepository = new D1TaskMemorySearchRepository(
-    binding,
-    vectorIndex
-  );
+  const searchRepository = new D1TaskMemorySearchRepository(binding);
   return {
-    memorySearch: new TaskMemorySearchService(
-      searchRepository,
-      new WorkersAiTaskMemoryEmbeddings(ai)
-    ),
+    memorySearch: new TaskMemorySearchService(searchRepository),
     sessionMessages: new TaskSessionMessageService(sessions, sessionMessagesRepo),
     tasks: new TaskService(
       new SqliteTaskRepository(db),
@@ -135,9 +122,7 @@ api.use("*", async (c, next) => {
   }
   const services = createCloudServices(
     c.env.DB,
-    new URL(c.req.url).origin,
-    c.env.AI,
-    c.env.MEMORY
+    new URL(c.req.url).origin
   );
   c.set("tasks", services.tasks);
   c.set("sessionMessages", services.sessionMessages);
@@ -307,11 +292,7 @@ const worker = {
     context: WorkerExecutionContext
   ) => {
     const search = new TaskMemorySearchService(
-      new D1TaskMemorySearchRepository(
-        env.DB,
-        env.MEMORY
-      ),
-      new WorkersAiTaskMemoryEmbeddings(env.AI)
+      new D1TaskMemorySearchRepository(env.DB)
     );
     context.waitUntil(search.processPendingJobs(16));
   }

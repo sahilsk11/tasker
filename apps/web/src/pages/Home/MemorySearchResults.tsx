@@ -44,9 +44,9 @@ export function MemorySearchResults({
         role={data.semanticStatus === "indexing" ? "status" : undefined}
       >
         {data.semanticStatus === "indexing"
-          ? "Memory search is still indexing. Results will update automatically."
+          ? "Keyword index is still updating. Results will update automatically."
           : data.semanticStatus === "degraded"
-            ? `No keyword matches found for “${query}”. Semantic search is temporarily unavailable.`
+            ? `No keyword matches found for “${query}”.`
             : `No matches found for “${query}”.`}
       </div>
     );
@@ -56,12 +56,12 @@ export function MemorySearchResults({
     <section className="mx-auto w-full max-w-[76rem]" aria-label="Search results">
       {data.semanticStatus === "indexing" ? (
         <p role="status" className="mb-3 text-xs text-muted-foreground">
-          Semantic index is updating. Results may be incomplete briefly.
+          Keyword index is updating. Results may be incomplete briefly.
         </p>
       ) : null}
       {data.semanticStatus === "degraded" ? (
         <p role="status" className="mb-3 text-xs text-amber-400">
-          Semantic search is unavailable; these are keyword matches only.
+          Keyword search is temporarily limited while the index is unavailable.
         </p>
       ) : null}
       <ol className="grid gap-3">

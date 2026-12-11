@@ -23,7 +23,7 @@ void test("artifact payload with a seeded task id fails evaluation", async () =>
     }
     writeJson(response, {
       indexedDocuments: 1,
-      mode: "hybrid",
+      mode: "lexical",
       pendingJobs: 0,
       results: [{ artifactId: "artifact-1", sourceType: "artifact", taskId: "task-1" }],
       semanticStatus: "ready"
@@ -78,7 +78,7 @@ void test("legacy reverse-ID seed maps remain validated and supported", async ()
       ? []
       : query.relevantGroups.map((group) => group[0]);
     writeJson(response, {
-      mode: "hybrid",
+      mode: "lexical",
       pendingJobs: 0,
       results: refs.map((ref) => {
         const [kind] = ref.split(":");

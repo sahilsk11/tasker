@@ -12,6 +12,9 @@ routes = [
 
 [vars]
 TASKER_MCP_HOSTNAME = "tasker-mcp.ultron.sh"
+# Public Access application audience tag (not a secret) for tasker-mcp.ultron.sh.
+# Terraform outputs it as tasker_mcp_access_aud; update it if that app is recreated.
+TASKER_MCP_ACCESS_AUD = "392e3156d83ca19c676bed88329a64dd19d0d8df09fbef8940c8aa31c0cd9b1f"
 
 [assets]
 directory = "../web/dist"

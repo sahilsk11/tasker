@@ -46,6 +46,31 @@ export type ClaimTaskSessionInput = SessionContext & {
   readonly transcriptPath?: string | null;
 };
 
+export type ListRecentTaskSessionsOptions = {
+  readonly before?: string;
+  readonly limit?: number;
+  readonly since?: string;
+  readonly taskId?: TaskId;
+};
+
+export type RecentTaskSession = {
+  readonly createdAt: Date;
+  readonly displayTitle: string | null;
+  readonly id: TaskSessionId;
+  readonly lastActivityAt: Date;
+  readonly lastOrdinal: number | null;
+  readonly messageCount: number;
+  readonly provider: SessionProvider;
+  readonly sourceUrl: string | null;
+  readonly taskId: TaskId | null;
+  readonly taskTitle: string | null;
+};
+
+export type RecentTaskSessionsPage = {
+  readonly nextBefore: string | null;
+  readonly sessions: readonly RecentTaskSession[];
+};
+
 export const t3SessionProvider: SessionProvider = "t3";
 
 export type SessionSourceIdentity = {

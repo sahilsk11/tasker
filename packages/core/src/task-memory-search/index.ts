@@ -4,6 +4,7 @@ export type TaskMemorySearchResult = {
   readonly messageId: string | null;
   readonly messageOrdinal: number | null;
   readonly messageRole: string | null;
+  readonly occurredAt?: string | null;
   readonly parentTaskId: string | null;
   readonly score: number;
   readonly sessionId: string | null;

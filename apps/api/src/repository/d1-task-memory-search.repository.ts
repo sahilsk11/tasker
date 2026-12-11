@@ -10,6 +10,7 @@ import type {
 } from "../domain/task-memory-search.js";
 import type { TaskMemorySearchJob } from "../domain/task-memory-search.js";
 import {
+  TASK_MEMORY_SEARCH_OCCURRED_AT_SQL,
   taskMemorySearchJobFromRow,
   taskMemorySearchSourcePredicate,
   type TaskMemorySearchJobRow
@@ -23,6 +24,7 @@ type CandidateRow = {
   message_id: string | null;
   message_ordinal: number | null;
   message_role: string | null;
+  occurred_at: string | null;
   parent_task_id: string | null;
   session_id: string | null;
   session_source_url: string | null;
@@ -318,6 +320,14 @@ implements TaskMemorySearchRepository {
       predicates.push("d.session_id = ?");
       parameters.push(filters.sessionId);
     }
+    if (filters.since !== undefined) {
+      predicates.push(`(${TASK_MEMORY_SEARCH_OCCURRED_AT_SQL}) >= ?`);
+      parameters.push(filters.since);
+    }
+    if (filters.until !== undefined) {
+      predicates.push(`(${TASK_MEMORY_SEARCH_OCCURRED_AT_SQL}) <= ?`);
+      parameters.push(filters.until);
+    }
     parameters.push(limit);
     const result = await this.database
       .prepare(
@@ -327,11 +337,13 @@ implements TaskMemorySearchRepository {
             s.display_title AS session_title, s.source_url AS session_source_url,
             d.message_id,
             d.role AS message_role, d.ordinal AS message_ordinal,
+            ${TASK_MEMORY_SEARCH_OCCURRED_AT_SQL} AS occurred_at,
             d.title, d.body
           FROM task_memory_search_fts AS f
           JOIN task_memory_search_documents AS d ON d.rowid = f.rowid
           LEFT JOIN tasks AS t ON t.id = d.task_id
           LEFT JOIN sessions AS s ON s.id = d.session_id
+          LEFT JOIN session_messages AS m ON m.id = d.message_id
           WHERE ${predicates.join(" AND ")}
           ORDER BY bm25(task_memory_search_fts, 8.0, 1.0), d.vector_id
           LIMIT ?
@@ -386,6 +398,7 @@ function toCandidate(row: CandidateRow): TaskMemorySearchCandidate {
     messageId: row.message_id,
     messageOrdinal: row.message_ordinal,
     messageRole: row.message_role,
+    occurredAt: row.occurred_at,
     parentTaskId: row.parent_task_id,
     sessionId: row.session_id,
     sessionSourceUrl: row.session_source_url,

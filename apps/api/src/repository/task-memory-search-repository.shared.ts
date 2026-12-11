@@ -26,6 +26,22 @@ export function taskMemorySearchJobFromRow(
   };
 }
 
+export const TASK_MEMORY_SEARCH_OCCURRED_AT_SQL = `COALESCE(
+  m.occurred_at,
+  m.created_at,
+  CASE
+    WHEN d.source_type = 'session_title' THEN (
+      SELECT MAX(COALESCE(sm.occurred_at, sm.created_at))
+      FROM session_messages AS sm
+      WHERE sm.session_id = d.session_id
+    )
+    ELSE NULL
+  END,
+  s.created_at,
+  t.updated_at,
+  t.created_at
+)`;
+
 export function taskMemorySearchSourcePredicate(
   job: TaskMemorySearchJob
 ): { readonly parameters: readonly string[]; readonly sql: string } {

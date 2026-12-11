@@ -86,7 +86,9 @@ export class TaskMemorySearchService {
   public async search(input: TaskMemorySearchInput): Promise<TaskMemorySearchResponse> {
     const filters = {
       ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
-      ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId })
+      ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+      ...(input.since === undefined ? {} : { since: input.since }),
+      ...(input.until === undefined ? {} : { until: input.until })
     };
     const [strict, status] = await Promise.all([
       this.repository.lexicalSearch(toFtsExpression(input.query), SEARCH_CANDIDATE_LIMIT, filters),
@@ -358,6 +360,7 @@ function rankCandidates(
         messageId: candidate.messageId,
         messageOrdinal: candidate.messageOrdinal,
         messageRole: candidate.messageRole,
+        occurredAt: candidate.occurredAt ?? null,
         parentTaskId: candidate.parentTaskId,
         score,
         sessionId: candidate.sessionId,

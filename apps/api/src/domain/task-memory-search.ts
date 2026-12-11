@@ -12,7 +12,9 @@ export type {
 
 export type TaskMemorySearchFilters = {
   readonly sessionId?: string;
+  readonly since?: string;
   readonly taskId?: string;
+  readonly until?: string;
 };
 
 export type TaskMemorySearchInput = TaskMemorySearchFilters & {
@@ -73,6 +75,7 @@ export type TaskMemorySearchCandidate = {
   readonly messageId: string | null;
   readonly messageOrdinal: number | null;
   readonly messageRole: string | null;
+  readonly occurredAt?: string | null;
   readonly parentTaskId: string | null;
   readonly sessionId: string | null;
   readonly sessionSourceUrl: string | null;

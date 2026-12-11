@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Search } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
+import { Button } from "@/components/ui/button";
 import { searchTaskMemory } from "@/api/task-memory-search";
 import {
   getTask,
@@ -97,6 +99,9 @@ export function HomePage(): React.JSX.Element {
             {parentTaskQuery.data == null ? null : <span className="truncate text-sm text-muted-foreground">/ {parentTaskQuery.data.title}</span>}
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <Button asChild variant="outline">
+              <Link to="/search"><Search className="size-4" />Search</Link>
+            </Button>
             <NewTaskDialog
               parentTaskId={parentTaskId}
               parentTaskTitle={parentTaskQuery.data?.title ?? null}

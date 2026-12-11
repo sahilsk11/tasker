@@ -783,7 +783,7 @@ void test("task session messages migration enforces constraints, cascade delete,
   }
 });
 
-void test("SQLite memory search persists and retrieves sqlite-vec embeddings", async () => {
+void test("SQLite memory search writes lexical documents without vector indexing", async () => {
   const dir = await mkdtemp(join(tmpdir(), "tasker-migrate-memory-search-"));
   const databasePath = join(dir, "tasker.sqlite");
 
@@ -798,15 +798,12 @@ void test("SQLite memory search persists and retrieves sqlite-vec embeddings", a
 
     const repository = new SqliteTaskMemorySearchRepository(databasePath);
     try {
-      const embedding = new Float32Array(384);
-      embedding[0] = 1;
       const [job] = repository.claimJobs(1);
       assert.ok(job);
       repository.persistDocuments(
         job,
         [{
           body: "",
-          embeddingText: "Latency troubleshooting",
           messageId: null,
           messageOrdinal: null,
           messageRole: null,
@@ -815,16 +812,11 @@ void test("SQLite memory search persists and retrieves sqlite-vec embeddings", a
           taskId: "task-1",
           title: "Latency troubleshooting",
           vectorId: "task:task-1"
-        }],
-        [embedding]
+        }]
       );
 
       const lexical = repository.lexicalSearch('"latency"', 5);
-      const semantic = repository.vectorSearch(embedding, 5);
       assert.equal(lexical[0]?.taskId, "task-1");
-      assert.equal(semantic[0]?.taskId, "task-1");
-      assert.equal(semantic[0].semanticSimilarity, 1);
-      assert.equal(semantic[0].sessionSourceUrl, null);
     } finally {
       repository.close();
     }

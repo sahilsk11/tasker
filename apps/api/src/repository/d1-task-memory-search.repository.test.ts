@@ -220,6 +220,29 @@ void test("D1 source cleanup stays within the bind limit at maximum message size
   assert.equal(state.maxBoundParameters, 100);
 });
 
+void test("D1 standalone indexing persists a null task without invalid Vectorize metadata", async () => {
+  const job = { ...makeJob("standalone-lease"), taskId: null };
+  const document = { ...makeDocument("standalone-generation", "Saved standalone text"), taskId: null };
+  const state = {
+    documents: new Map<string, TaskMemoryIndexDocument>(),
+    generationToken: job.generationToken,
+    leaseToken: job.leaseToken
+  };
+  const upsert = test.mock.fn<VectorizeIndex["upsert"]>(() =>
+    Promise.resolve({ count: 1, ids: [document.vectorId] })
+  );
+  const repository = new D1TaskMemorySearchRepository(
+    createDatabase(state),
+    { upsert } as unknown as VectorizeIndex
+  );
+  assert.equal(await repository.persistDocuments(job, [document], [new Float32Array(384)]), true);
+  assert.equal(state.documents.get(document.vectorId)?.taskId, null);
+  assert.deepEqual(upsert.mock.calls[0]?.arguments[0][0]?.metadata, {
+    sessionId: "session-1",
+    sourceType: "message"
+  });
+});
+
 type FakeRepositoryState = {
   readonly documents: Map<string, TaskMemoryIndexDocument>;
   generationToken: string;
@@ -328,6 +351,7 @@ function createDatabase(state: FakeRepositoryState): D1Database {
         ) {
           return { meta: { changes: 0 } };
         }
+        assert.ok(taskId == null || typeof taskId === "string");
         state.documents.set(String(vectorId), {
           body: String(body),
           embeddingText: "",
@@ -336,7 +360,7 @@ function createDatabase(state: FakeRepositoryState): D1Database {
           messageRole: String(messageRole),
           sessionId: String(sessionId),
           sourceType: sourceType as TaskMemoryIndexDocument["sourceType"],
-          taskId: String(taskId),
+          taskId: taskId ?? null,
           title: String(title),
           vectorId: String(vectorId)
         });

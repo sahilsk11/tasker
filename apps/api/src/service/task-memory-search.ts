@@ -264,7 +264,10 @@ async function makeIndexDocuments(
     const title = source.sessionTitle?.trim() ?? "";
     return [{
       body: "",
-      embeddingText: `Task: ${source.taskTitle}\nSession: ${title}`,
+      embeddingText: [
+        source.taskTitle == null ? "" : `Task: ${source.taskTitle}`,
+        `Session: ${title}`
+      ].filter(Boolean).join("\n"),
       messageId: null,
       messageOrdinal: null,
       messageRole: null,
@@ -278,7 +281,7 @@ async function makeIndexDocuments(
 
   const chunks = chunkText(source.text);
   const context = [
-    `Task: ${source.taskTitle}`,
+    source.taskTitle == null ? "" : `Task: ${source.taskTitle}`,
     source.sessionTitle == null ? "" : `Session: ${source.sessionTitle}`
   ]
     .filter(Boolean)
@@ -330,12 +333,12 @@ function fuseCandidates(
   });
   const supportedTaskIds = new Set(
     lexical
-      .filter((candidate) => candidate.sessionId != null)
+      .filter((candidate) => candidate.sessionId != null && candidate.taskId != null)
       .map((candidate) => candidate.taskId)
   );
   semantic.forEach((candidate) => {
     if (
-      candidate.sessionId != null &&
+      candidate.sessionId != null && candidate.taskId != null &&
       candidate.semanticSimilarity != null &&
       candidate.semanticSimilarity >= MIN_SEMANTIC_SIMILARITY
     ) {
@@ -364,7 +367,7 @@ function fuseCandidates(
 
   const bestSessionScoreByTask = new Map<string, number>();
   for (const { candidate, score } of ranked.values()) {
-    if (candidate.sessionId == null) {
+    if (candidate.sessionId == null || candidate.taskId == null) {
       continue;
     }
     bestSessionScoreByTask.set(
@@ -376,7 +379,9 @@ function fuseCandidates(
     if (entry.candidate.sourceType !== "task_title") {
       continue;
     }
-    const relatedSessionScore = bestSessionScoreByTask.get(entry.candidate.taskId);
+    const relatedSessionScore = entry.candidate.taskId == null
+      ? undefined
+      : bestSessionScoreByTask.get(entry.candidate.taskId);
     if (relatedSessionScore != null) {
       entry.score = Math.max(
         entry.score,
@@ -391,9 +396,14 @@ function fuseCandidates(
   >();
   for (const entry of ranked.values()) {
     const key =
-      entry.candidate.sessionId == null
-        ? `task:${entry.candidate.taskId}`
-        : `session:${entry.candidate.sessionId}`;
+      entry.candidate.sessionId != null
+        ? `session:${entry.candidate.sessionId}`
+        : entry.candidate.taskId != null
+          ? `task:${entry.candidate.taskId}`
+          : null;
+    if (key == null) {
+      continue;
+    }
     const prior = grouped.get(key);
     if (prior == null || entry.score > prior.score) {
       grouped.set(key, entry);
@@ -404,11 +414,13 @@ function fuseCandidates(
   return [...grouped.values()]
     .sort((left, right) => right.score - left.score)
     .flatMap(({ candidate, score }) => {
-      const count = countsByTask.get(candidate.taskId) ?? 0;
+      const count = candidate.taskId == null ? 0 : countsByTask.get(candidate.taskId) ?? 0;
       if (count >= MAX_RESULTS_PER_TASK) {
         return [];
       }
-      countsByTask.set(candidate.taskId, count + 1);
+      if (candidate.taskId != null) {
+        countsByTask.set(candidate.taskId, count + 1);
+      }
       return [{
         messageId: candidate.messageId,
         messageOrdinal: candidate.messageOrdinal,

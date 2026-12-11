@@ -344,6 +344,123 @@ void test("overlapping title changes index the final source context", async () =
   }
 });
 
+void test("standalone sessions index titles and messages without creating a task", async () => {
+  const { databasePath, directory } = await createSearchDatabase("standalonepassagemarker", null);
+  const repository = new SqliteTaskMemorySearchRepository(databasePath);
+  try {
+    const texts: string[] = [];
+    const search = new TaskMemorySearchService(repository, recordingEmbeddings(texts));
+    await drainIndex(search, repository);
+    assert.equal(repository.getIndexStatus().indexedDocuments, 2);
+    assert.ok(texts.includes("Session: Existing Session\nstandalonepassagemarker"));
+    assert.ok(texts.every((text) => !text.includes("Task:")));
+    const [passage] = repository.lexicalSearch(toFtsExpression("standalonepassagemarker"), 10);
+    assert.ok(passage);
+    assert.equal(passage.taskId, null);
+    assert.equal(passage.taskTitle, null);
+    assert.equal(passage.sessionId, "session-search");
+    assert.equal(passage.messageOrdinal, 0);
+    assert.equal(passage.messageRole, "user");
+    assert.equal(
+      repository.vectorSearch(vectorFor("Session: Existing Session\nstandalonepassagemarker"), 10)
+        .find((r) => r.messageId === "message-search")?.taskId,
+      null
+    );
+    const database = new SqliteDatabase(databasePath);
+    try {
+      assert.deepEqual(database.prepare("SELECT id FROM tasks").all(), []);
+      database.exec("UPDATE sessions SET display_title = NULL WHERE id = 'session-search'");
+    } finally {
+      database.close();
+    }
+    await drainIndex(search, repository);
+    assert.equal(repository.getIndexStatus().indexedDocuments, 1);
+    assert.equal(repository.lexicalSearch(toFtsExpression("standalonepassagemarker"), 10).length, 1);
+  } finally {
+    repository.close();
+    await rm(directory, { force: true, recursive: true });
+  }
+});
+
+void test("standalone history remains searchable through link, unlink, rename, move, and delete", async () => {
+  const { databasePath, directory } = await createSearchDatabase("originpassagemarker", null);
+  const repository = new SqliteTaskMemorySearchRepository(databasePath);
+  const database = new SqliteDatabase(databasePath);
+  database.pragma("foreign_keys = ON");
+  try {
+    const texts: string[] = [];
+    const search = new TaskMemorySearchService(repository, recordingEmbeddings(texts));
+    await drainIndex(search, repository);
+    database.exec("INSERT INTO tasks (id, title) VALUES ('task-one', 'First context'), ('task-two', 'Second context')");
+    for (const taskId of ["task-one", null, "task-two", null]) {
+      texts.length = 0;
+      database.prepare("UPDATE sessions SET task_id = ? WHERE id = 'session-search'").run(taskId);
+      await drainIndex(search, repository);
+      const [hit] = repository.lexicalSearch(toFtsExpression("originpassagemarker"), 10);
+      assert.equal(hit?.taskId, taskId);
+      if (taskId == null) {
+        assert.ok(texts.every((text) => !text.includes("Task:")));
+      }
+    }
+    database.exec("DELETE FROM tasks WHERE id = 'task-one'");
+    database.exec("UPDATE sessions SET display_title = 'Renamed standalone' WHERE id = 'session-search'");
+    updateMessage(databasePath, "replacementpassagemarker");
+    await drainIndex(search, repository);
+    assert.deepEqual(repository.lexicalSearch(toFtsExpression("originpassagemarker"), 10), []);
+    assert.equal(repository.lexicalSearch(toFtsExpression("replacementpassagemarker"), 10)[0]?.sessionTitle, "Renamed standalone");
+    assert.ok(texts.includes("Session: Renamed standalone\nreplacementpassagemarker"));
+
+    database.exec(`
+      INSERT INTO sessions (id, provider, display_title) VALUES ('other-session', 't3', 'Other standalone');
+      UPDATE session_messages SET session_id = 'other-session' WHERE id = 'message-search';
+    `);
+    await drainIndex(search, repository);
+    assert.equal(repository.lexicalSearch(toFtsExpression("replacementpassagemarker"), 10)[0]?.sessionId, "other-session");
+    database.exec("DELETE FROM sessions WHERE id = 'session-search'");
+    await drainIndex(search, repository);
+    assert.equal(repository.lexicalSearch(toFtsExpression("replacementpassagemarker"), 10).length, 1);
+    database.exec("DELETE FROM sessions WHERE id = 'other-session'");
+    await drainIndex(search, repository);
+    assert.deepEqual(repository.lexicalSearch(toFtsExpression("replacementpassagemarker"), 10), []);
+    assert.ok(repository.vectorSearch(vectorFor("replacementpassagemarker"), 10)
+      .every((r) => r.messageId !== "message-search"));
+    assert.equal(repository.getIndexStatus().failedJobs, 0);
+  } finally {
+    database.close();
+    repository.close();
+    await rm(directory, { force: true, recursive: true });
+  }
+});
+
+void test("linking a standalone session supersedes an in-flight unlinked embedding", async () => {
+  const { databasePath, directory } = await createSearchDatabase("standaloneracemarker", null);
+  const oldRepository = new SqliteTaskMemorySearchRepository(databasePath);
+  const currentRepository = new SqliteTaskMemorySearchRepository(databasePath);
+  try {
+    const gate = blockedEmbeddings("standaloneracemarker");
+    const oldSearch = new TaskMemorySearchService(oldRepository, gate.provider);
+    const stale = oldSearch.processPendingJobs(8);
+    await gate.started;
+    const database = new SqliteDatabase(databasePath);
+    database.exec(`
+      INSERT INTO tasks (id, title) VALUES ('task-linked', 'Linked context');
+      UPDATE sessions SET task_id = 'task-linked' WHERE id = 'session-search';
+    `);
+    database.close();
+    await drainIndex(new TaskMemorySearchService(currentRepository, recordingEmbeddings([])), currentRepository);
+    gate.release();
+    await stale;
+    assert.equal(currentRepository.getIndexStatus().pendingJobs, 0);
+    assert.equal(currentRepository.lexicalSearch(toFtsExpression("standaloneracemarker"), 10)[0]?.taskId, "task-linked");
+    assert.ok(currentRepository.vectorSearch(vectorFor("standaloneracemarker"), 10)
+      .filter((r) => r.sessionId === "session-search").every((r) => r.taskId === "task-linked"));
+  } finally {
+    oldRepository.close();
+    currentRepository.close();
+    await rm(directory, { force: true, recursive: true });
+  }
+});
+
 async function drainIndex(
   search: TaskMemorySearchService,
   repository: SqliteTaskMemorySearchRepository
@@ -357,7 +474,7 @@ async function drainIndex(
   assert.fail("Search index jobs did not drain");
 }
 
-async function createSearchDatabase(initialMessage: string): Promise<{
+async function createSearchDatabase(initialMessage: string, taskId: string | null = "task-search"): Promise<{
   readonly databasePath: string;
   readonly directory: string;
 }> {
@@ -367,14 +484,16 @@ async function createSearchDatabase(initialMessage: string): Promise<{
   const database = new SqliteDatabase(databasePath);
   try {
     database.pragma("foreign_keys = ON");
-    database
-      .prepare("INSERT INTO tasks (id, title) VALUES (?, ?)")
-      .run("task-search", "Existing Task");
+    if (taskId != null) {
+      database
+        .prepare("INSERT INTO tasks (id, title) VALUES (?, ?)")
+        .run(taskId, "Existing Task");
+    }
     database
       .prepare(
         "INSERT INTO sessions (id, task_id, provider, display_title) VALUES (?, ?, ?, ?)"
       )
-      .run("session-search", "task-search", "codex", "Existing Session");
+      .run("session-search", taskId, "codex", "Existing Session");
     database
       .prepare(
         `

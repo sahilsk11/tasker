@@ -76,7 +76,7 @@ export type TaskMemorySearchDocumentsTable = {
   readonly role: TaskSessionMessageRole | null;
   readonly session_id: string | null;
   readonly source_type: TaskMemorySearchSourceType;
-  readonly task_id: string;
+  readonly task_id: string | null;
   readonly title: string;
   readonly vector_id: string;
 };
@@ -93,7 +93,7 @@ export type TaskMemorySearchJobsTable = {
   readonly lease_token: string | null;
   readonly next_chunk: number;
   readonly queued_at: string;
-  readonly task_id: string;
+  readonly task_id: string | null;
 };
 
 export type TaskSessionsTable = {

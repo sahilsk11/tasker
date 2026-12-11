@@ -23,9 +23,11 @@ type TaskSourceRow = {
   task_title: string;
 };
 
-type SessionSourceRow = TaskSourceRow & {
+type SessionSourceRow = {
   session_id: string;
   session_title: string | null;
+  task_id: string | null;
+  task_title: string | null;
 };
 
 type MessageSourceRow = SessionSourceRow & {
@@ -46,8 +48,8 @@ type CandidateRow = {
   session_title: string | null;
   semantic_similarity: number | null;
   source_type: TaskMemorySearchSourceType;
-  task_id: string;
-  task_title: string;
+  task_id: string | null;
+  task_title: string | null;
   title: string;
   vector_id: string;
 };
@@ -123,7 +125,7 @@ implements TaskMemorySearchRepository {
               s.source_url AS session_source_url,
               t.id AS task_id, t.title AS task_title
             FROM sessions AS s
-            JOIN tasks AS t ON t.id = s.task_id
+            LEFT JOIN tasks AS t ON t.id = s.task_id
             WHERE s.id = ?
           `
         )
@@ -149,7 +151,7 @@ implements TaskMemorySearchRepository {
             t.id AS task_id, t.title AS task_title
           FROM session_messages AS m
           JOIN sessions AS s ON s.id = m.session_id
-          JOIN tasks AS t ON t.id = s.task_id
+          LEFT JOIN tasks AS t ON t.id = s.task_id
           WHERE m.id = ?
         `
       )
@@ -314,7 +316,7 @@ implements TaskMemorySearchRepository {
             d.title, d.body, NULL AS semantic_similarity
           FROM task_memory_search_fts AS f
           JOIN task_memory_search_documents AS d ON d.rowid = f.rowid
-          JOIN tasks AS t ON t.id = d.task_id
+          LEFT JOIN tasks AS t ON t.id = d.task_id
           LEFT JOIN sessions AS s ON s.id = d.session_id
           WHERE task_memory_search_fts MATCH ?
           ORDER BY bm25(task_memory_search_fts, 8.0, 1.0), d.vector_id
@@ -340,7 +342,7 @@ implements TaskMemorySearchRepository {
             d.title, d.body, 1.0 - v.distance AS semantic_similarity
           FROM task_memory_search_vectors AS v
           JOIN task_memory_search_documents AS d ON d.rowid = v.rowid
-          JOIN tasks AS t ON t.id = d.task_id
+          LEFT JOIN tasks AS t ON t.id = d.task_id
           LEFT JOIN sessions AS s ON s.id = d.session_id
           WHERE v.embedding MATCH ? AND k = ?
           ORDER BY v.distance, d.vector_id

@@ -84,9 +84,6 @@ importers:
       '@types/better-sqlite3':
         specifier: ^7.6.13
         version: 7.6.13
-      tsup:
-        specifier: ^8.5.0
-        version: 8.5.1(jiti@2.7.0)(postcss@8.5.15)(tsx@4.22.4)(typescript@5.9.3)
       tsx:
         specifier: ^4.20.3
         version: 4.22.4
@@ -96,34 +93,6 @@ importers:
       wrangler:
         specifier: 4.157.0
         version: 4.157.0(@cloudflare/workers-types@5.20261123.1)(@types/node@24.13.2)
-
-  apps/daemon:
-    dependencies:
-      '@tasker/api':
-        specifier: workspace:*
-        version: link:../api
-      '@tasker/core':
-        specifier: workspace:*
-        version: link:../../packages/core
-      better-sqlite3:
-        specifier: ^12.10.0
-        version: 12.10.0
-      fastify:
-        specifier: ^5.8.5
-        version: 5.8.5
-      kysely:
-        specifier: ^0.29.2
-        version: 0.29.2
-      zod:
-        specifier: ^3.25.76
-        version: 3.25.76
-    devDependencies:
-      tsup:
-        specifier: ^8.5.0
-        version: 8.5.1(jiti@2.7.0)(postcss@8.5.15)(tsx@4.22.4)(typescript@5.9.3)
-      typescript:
-        specifier: ^5.8.3
-        version: 5.9.3
 
   apps/web:
     dependencies:
@@ -238,25 +207,6 @@ importers:
       tsup:
         specifier: ^8.5.0
         version: 8.5.1(jiti@2.7.0)(postcss@8.5.15)(tsx@4.22.4)(typescript@5.9.3)
-      typescript:
-        specifier: ^5.8.3
-        version: 5.9.3
-
-  packages/cli:
-    dependencies:
-      '@tasker/api':
-        specifier: workspace:*
-        version: link:../../apps/api
-      better-sqlite3:
-        specifier: ^12.10.0
-        version: 12.10.0
-    devDependencies:
-      tsup:
-        specifier: ^8.5.0
-        version: 8.5.1(jiti@2.7.0)(postcss@8.5.15)(tsx@4.22.4)(typescript@5.9.3)
-      tsx:
-        specifier: ^4.20.3
-        version: 4.22.4
       typescript:
         specifier: ^5.8.3
         version: 5.9.3

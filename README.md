@@ -1,13 +1,15 @@
-# tasker
+# Tasker
 
-TypeScript frontend/backend for creating and viewing coding-agent tasks with persistent artifacts.
+Hosted task tracking and conversation memory for coding agents. The app runs on
+Cloudflare Workers with D1; this repository does not install a local Tasker UI
+or API daemon.
 
 ## Stack
 
-- Node 24 LTS for backend and worker runtime.
+- Node 24 LTS for development and tooling.
 - pnpm workspaces for the monorepo.
 - Vite + React for the frontend.
-- Fastify for the local API and Hono for the hosted API.
+- Hono on Cloudflare Workers for the hosted API.
 - Strict TypeScript and ESLint across all packages.
 
 ## Commands
@@ -20,70 +22,8 @@ pnpm lint
 pnpm typecheck
 pnpm test
 pnpm build
-pnpm install-cli
-pnpm install-daemon
 pnpm dev:web
-pnpm dev:api
 pnpm dev:worker
-```
-
-## CLI install
-
-Install the `tasker` CLI on the current machine:
-
-```sh
-./setup/install-cli.sh
-```
-
-The installer builds the CLI, copies a runtime snapshot into a user-owned
-Tasker CLI directory, installs native runtime dependencies, writes a `tasker`
-shim into a user bin directory, and verifies `tasker runtime` without an API
-server.
-
-Default install locations:
-
-```text
-macOS: ~/Library/Application Support/Tasker CLI
-Linux: ~/.local/share/tasker-cli
-```
-
-Use a custom install root or bin directory when needed:
-
-```sh
-./setup/install-cli.sh --install-root /tmp/tasker-cli --bin-dir "$HOME/.local/bin"
-```
-
-## Daemon install
-
-`pnpm install-daemon` builds Tasker, copies a runtime snapshot into a per-user
-Tasker directory, installs a user service, verifies `/health`, and opens the app.
-
-Default install:
-
-```sh
-./setup/install-daemon.sh --yes
-```
-
-Default URL:
-
-```text
-http://tasker.localhost:48273
-```
-
-Pretty URL mode keeps the app daemon as the current user and installs a small
-root-owned port-80 proxy:
-
-```sh
-pnpm install-daemon --access pretty
-```
-
-Pretty URL mode may prompt for a password.
-
-Install locations:
-
-```text
-macOS: ~/Library/Application Support/Tasker
-Linux: ~/.local/share/tasker
 ```
 
 ## Hosted Tasker
@@ -91,9 +31,18 @@ Linux: ~/.local/share/tasker
 [tasker.ultron.sh](https://tasker.ultron.sh) serves the existing web app and a
 subset of the API from a Cloudflare Worker. D1 stores tasks, subtasks, and
 session references. The hosted app runs behind Cloudflare Access. Settings
-edits the hosted action catalog. Launching agents and managing local files
-requires the local app. Working directories and transcript paths, when
-supplied, refer to paths on the originating machine.
+edits the hosted action catalog. Working directories and transcript paths,
+when supplied, refer to paths on the originating machine.
+
+### T3 conversation sync
+
+The T3 thread sync runs as a separate LaunchAgent on Mini and posts messages to
+the hosted API. It is maintained outside this repository and is not part of
+Tasker's former local UI/API daemon. Hosted requests use the `ultron-access.py`
+wrapper to obtain Cloudflare Access service-token headers from 1Password and
+inject them into the sync process at runtime. The sync config contains the
+hosted API URL, not the token. Removing Tasker's local app does not remove or
+change this sync agent.
 
 Cloudflare Terraform provisions the Worker and D1 database. A push to
 `main` (including a PR merge) runs CI, builds the hosted app, applies D1
@@ -160,8 +109,7 @@ send those fields to `PATCH /api/tasks/<task-id>/sessions/<session-id>`.
 
 ### Session lookup & messages HTTP API
 
-Routes below are mounted at `/api/...` on hosted Tasker (and at `/...` on the
-local Fastify API when `routePrefix` is unset).
+Routes below are mounted at `/api/...` on hosted Tasker.
 
 #### `GET /api/sessions?provider=<provider>&providerId=<providerId>[&providerScope=<scope>]`
 
@@ -236,29 +184,29 @@ saved in standalone sessions. Existing linked search documents and pending
 jobs are preserved. The regular bounded background worker drains the backfill;
 deploying does not synchronously rebuild the whole archive.
 
-Search uses SQLite FTS5 keyword indexing in both the local API and hosted
-Worker. The local and hosted APIs return the same lexical search mode.
-The response keeps the existing `semanticStatus` field for callers and reports
-`ready` or `indexing` while keyword indexing proceeds.
+Hosted Tasker searches persisted task, session, and conversation text with
+full-text keyword indexing. The response keeps the existing `semanticStatus`
+field for callers and reports `ready` or `indexing` while indexing proceeds.
 
 Task/session/message writes and migration backfills enqueue durable indexing
-jobs. Local indexing runs in the API process; the Worker drains hosted jobs
-after writes and on its scheduled trigger. While indexing is pending, search
-reports that state and the web UI refreshes results. Search indexing and
-queries require no embedding model or vector service.
+jobs. The Worker drains hosted jobs after writes and on its scheduled trigger.
+While indexing is pending, search reports that state and the web UI refreshes
+results. Search indexing and queries require no embedding model or vector
+service.
 
 ## Search evaluation
 
 The independent synthetic corpus and real-API evaluator are documented in
 [`scripts/search-evaluation/README.md`](scripts/search-evaluation/README.md).
-They seed only a fresh loopback worktree database and enforce ranking,
-no-match, and artifact-exclusion gates.
+They use a disposable loopback integration-test harness and enforce ranking,
+no-match, and artifact-exclusion gates. This harness is not a supported local
+Tasker installation.
 
 ## Layout
 
 ```text
 apps/web        Vite React frontend
-apps/api        Node API for tasks, events, artifacts
+apps/api        Hosted Worker adapter and shared API/domain code
 apps/worker     Local agent session runner
 packages/core   Shared task/run/artifact types and schemas
 packages/agents Local agent process abstractions

@@ -3,33 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": {
-    ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
-    },
-    "./app": {
-      "types": "./src/app.ts",
-      "default": "./src/app.ts"
-    },
-    "./runtime": {
-      "types": "./src/runtime.ts",
-      "default": "./src/runtime.ts"
-    },
-    "./task-commands": {
-      "types": "./src/command/task-commands.ts",
-      "default": "./src/command/task-commands.ts"
-    },
-    "./service-errors": {
-      "types": "./src/service/errors.ts",
-      "default": "./src/service/errors.ts"
-    }
-  },
   "scripts": {
-    "build": "tsup src/index.ts --format esm",
-    "dev": "tsx watch src/index.ts",
     "smoke:migrations": "tsx --test src/db/migrate.test.ts",
-    "start": "node dist/index.js",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
@@ -48,7 +23,6 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261123.1",
     "@types/better-sqlite3": "^7.6.13",
-    "tsup": "^8.5.0",
     "tsx": "^4.20.3",
     "typescript": "^5.8.3",
     "wrangler": "4.157.0"

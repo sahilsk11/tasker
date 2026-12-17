@@ -25,7 +25,7 @@ References use fixture labels such as `task:task_latency` and
 `session:session_first_request_delay`. Seeding writes the actual API IDs to the
 map file. The evaluator derives the reverse label lookup from those IDs.
 
-## Seed through the supported local API
+## Seed through the test-only local API harness
 
 From this worktree, start the repository's isolated development environment:
 
@@ -33,8 +33,9 @@ From this worktree, start the repository's isolated development environment:
 pnpm worktree:setup
 ```
 
-It creates a temporary SQLite database, runs the API and web app, and prints
-the local API URL. In another terminal, seed only that loopback API:
+It creates a temporary SQLite database, runs the API and web app for
+integration testing, and prints the local API URL. This is not a supported
+Tasker installation. In another terminal, seed only that loopback API:
 
 ```sh
 TASKER_API_BASE_URL=http://127.0.0.1:<api-port> \

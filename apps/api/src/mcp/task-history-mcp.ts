@@ -8,296 +8,206 @@ import { safeSessionUrl } from "../domain/task-session.js";
 import { createAccessAssertionVerifier, type AccessAssertionVerifier } from "./access.js";
 
 const MAX_TOOL_RESULTS = 20;
+const MAX_HISTORY_PAGE = 25;
 const DEFAULT_TOOL_RESULTS = 10;
-const MAX_TURN_CHARACTERS = 2_000;
-const MCP_SERVER_VERSION = "1.1.0";
+const MESSAGE_CHUNK_CODE_POINTS = 16_000;
+const COMMON_QUERY_FRAGMENTS = new Set(["thread", "session", "conversation", "assistant", "history", "task", "work", "code"]);
+const MCP_SERVER_VERSION = "2.0.0";
 export const TASK_HISTORY_MCP_INSTRUCTIONS = [
   "Read-only memory of past T3 and agent conversations stored in Tasker.",
   "Use these tools whenever the user refers to prior threads, past decisions, recent work across repos, or what was shipped or discussed earlier.",
-  "Start with list_recent_sessions to browse recent threads by latest activity, or search_history to find specific topics (narrow by since/until when time matters).",
-  "Use read_history to inspect a session transcript: it defaults to the latest turns (from: 'end'), supports messageId to read around a search hit, and pages with beforeOrdinal/afterOrdinal."
+  "Use search_sessions to find a session by identifier, title, or transcript text, or omit query to browse recent activity.",
+  "Use read_session_history with the returned internal sessionId to read the full transcript oldest-first. Continue with its opaque cursor until nextCursor is null."
 ].join(" ");
 
 export type TaskHistoryMcpOptions = {
   readonly accessAudience?: string;
   readonly search: Pick<TaskMemorySearchService, "search">;
-  readonly transcripts: Pick<TaskSessionMessageService, "listRecentSessions" | "readTranscript">;
-  /** Resolver seam for tests. JWT signature, issuer, algorithm, expiry, and audience checks remain enforced. */
+  readonly transcripts: Pick<TaskSessionMessageService, "listRecentSessions" | "readTranscript"> & Partial<Pick<TaskSessionMessageService, "searchLiteralText">>;
   readonly verifyAccessAssertion?: AccessAssertionVerifier;
 };
 
 const resultLimit = z.number().int().min(1).max(MAX_TOOL_RESULTS).default(DEFAULT_TOOL_RESULTS);
-const isoTimestamp = z.string().min(1).max(64).describe("ISO-8601 date or timestamp (UTC assumed if no offset)");
-const recentSessionsInput = {
-  limit: resultLimit,
-  taskId: z.string().min(1).optional(),
-  since: isoTimestamp.optional().describe("Only include sessions with activity at or after this ISO-8601 timestamp"),
-  before: isoTimestamp.optional().describe("Pagination cursor: only include sessions with activity strictly before this ISO-8601 timestamp")
-};
 const searchInput = {
-  query: z.string().min(1).max(240),
-  taskId: z.string().min(1).optional(),
-  sessionId: z.string().min(1).optional(),
-  since: isoTimestamp.optional().describe("Only include hits at or after this ISO-8601 timestamp"),
-  until: isoTimestamp.optional().describe("Only include hits at or before this ISO-8601 timestamp"),
-  limit: resultLimit
+  query: z.string().min(1).max(240).optional(),
+  limit: resultLimit,
+  cursor: z.string().min(1).max(512).optional()
 };
 const readInput = {
   sessionId: z.string().min(1),
-  from: z.enum(["end", "start"]).optional().describe("Read from the latest turns ('end', default) or the beginning ('start')"),
-  messageId: z.string().min(1).optional().describe("Center the window around this exact message ID"),
-  afterOrdinal: z.number().int().min(0).optional().describe("Page forward: return messages with ordinal > afterOrdinal"),
-  beforeOrdinal: z.number().int().min(0).optional().describe("Page backward: return messages with ordinal < beforeOrdinal"),
-  limit: resultLimit
+  limit: z.number().int().min(1).max(MAX_HISTORY_PAGE).default(MAX_HISTORY_PAGE),
+  cursor: z.string().min(1).max(512).optional()
 };
-const readAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  openWorldHint: false
-};
+const readAnnotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
-/** Handles one stateless MCP Streamable HTTP request after validating Cloudflare Access. */
-export async function handleTaskHistoryMcp(
-  request: Request,
-  options: TaskHistoryMcpOptions
-): Promise<Response> {
-  if (!originMatches(request)) {
-    return noStoreJson({ error: "Origin must match request origin" }, 403);
-  }
-
+export async function handleTaskHistoryMcp(request: Request, options: TaskHistoryMcpOptions): Promise<Response> {
+  if (!originMatches(request)) {return noStoreJson({ error: "Origin must match request origin" }, 403);}
   const audience = options.accessAudience;
-  if (audience == null || audience.trim().length === 0) {
-    return noStoreJson({ error: "Task history MCP authentication is not configured" }, 503);
-  }
-
+  if (audience == null || audience.trim().length === 0) {return noStoreJson({ error: "Task history MCP authentication is not configured" }, 503);}
   const assertion = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (assertion == null || assertion.length === 0) {
-    return noStoreJson({ error: "Missing Cloudflare Access assertion" }, 401);
-  }
-
+  if (assertion == null || assertion.length === 0) {return noStoreJson({ error: "Missing Cloudflare Access assertion" }, 401);}
   try {
-    await (options.verifyAccessAssertion ?? createAccessAssertionVerifier())({
-      assertion,
-      audience
-    });
+    await (options.verifyAccessAssertion ?? createAccessAssertionVerifier())({ assertion, audience });
   } catch {
     return noStoreJson({ error: "Invalid Cloudflare Access assertion" }, 401);
   }
-
-  const transport = new WebStandardStreamableHTTPServerTransport({
-    enableJsonResponse: true
-  });
-  const server = makeServer(options);
-  await server.connect(transport);
+  const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+  await makeServer(options).connect(transport);
   const response = await transport.handleRequest(request);
   const headers = new Headers(response.headers);
   headers.set("cache-control", "no-store");
-  return new Response(response.body, {
-    headers,
-    status: response.status,
-    statusText: response.statusText
-  });
+  return new Response(response.body, { headers, status: response.status, statusText: response.statusText });
 }
 
 function makeServer(options: TaskHistoryMcpOptions): McpServer {
-  const server = new McpServer(
-    { name: "tasker-history", version: MCP_SERVER_VERSION },
-    { instructions: TASK_HISTORY_MCP_INSTRUCTIONS }
-  );
-
-  server.registerTool(
-    "list_recent_sessions",
-    {
-      title: "List recent Tasker sessions",
-      description:
-        "List recent Tasker sessions ordered by latest message activity. Use to catch up on recent threads or browse activity without guessing search keywords.",
-      inputSchema: recentSessionsInput,
-      annotations: readAnnotations
-    },
-    async ({ limit, taskId, since, before }) => {
-      const normalizedSince = parseOptionalTimestamp(since, "since");
-      if (!normalizedSince.ok) {
-        return toolError(normalizedSince.error);
-      }
-      const normalizedBefore = parseOptionalTimestamp(before, "before");
-      if (!normalizedBefore.ok) {
-        return toolError(normalizedBefore.error);
-      }
-      const page = await options.transcripts.listRecentSessions({
-        limit,
-        ...(taskId === undefined ? {} : { taskId }),
-        ...(normalizedSince.value === undefined ? {} : { since: normalizedSince.value }),
-        ...(normalizedBefore.value === undefined ? {} : { before: normalizedBefore.value })
-      });
-      return textResult({
-        nextBefore: page.nextBefore,
-        sessions: page.sessions.map((session) => ({
-          sessionId: session.id,
-          sessionTitle: session.displayTitle,
-          taskId: session.taskId,
-          taskTitle: session.taskTitle,
-          sourceUrl: safeSessionUrl(session.sourceUrl),
-          provider: session.provider,
-          messageCount: session.messageCount,
-          lastOrdinal: session.lastOrdinal,
-          lastActivityAt: session.lastActivityAt.toISOString(),
-          createdAt: session.createdAt.toISOString()
-        }))
-      });
+  const server = new McpServer({ name: "tasker-history", version: MCP_SERVER_VERSION }, { instructions: TASK_HISTORY_MCP_INSTRUCTIONS });
+  server.registerTool("search_sessions", {
+    title: "Search Tasker sessions",
+    description: "Find unique sessions by exact identifier, identifier fragment, title, or transcript text. Omit query to browse recent sessions.",
+    inputSchema: searchInput,
+    annotations: readAnnotations
+  }, async ({ query, limit, cursor }) => {
+    const cursorValue = cursor === undefined ? null : decodeCursor(cursor);
+    const decodedCursor = cursorValue !== null && isSearchCursor(cursorValue) ? cursorValue : null;
+    if (cursor !== undefined && decodedCursor === null) {return toolError("Invalid cursor");}
+    if (query === undefined) {
+      const page = await options.transcripts.listRecentSessions({ limit: limit + 1, ...(decodedCursor === null ? {} : { before: decodedCursor.before, ...(decodedCursor.id === undefined ? {} : { beforeId: decodedCursor.id }) }) });
+      const sessions = page.sessions.slice(0, limit);
+      const hasMore = page.sessions.length > limit || page.nextBefore !== null;
+      const last = sessions.at(-1);
+      return textResult({ nextCursor: hasMore && last ? encodeCursor({ before: last.lastActivityAt.toISOString(), id: last.id }) : null,
+        sessions: sessions.map((s) => ({ sessionId: s.id, title: s.displayTitle, provider: s.provider, providerId: s.providerId, providerScope: s.providerScope, machineName: s.machineName, sourceUrl: safeSessionUrl(s.sourceUrl), messageCount: s.messageCount, lastActivityAt: s.lastActivityAt.toISOString(), match: "recent" })) });
     }
-  );
-
-  server.registerTool(
-    "search_history",
-    {
-      title: "Search Tasker history",
-      description:
-        "Search indexed Tasker tasks, sessions, and original transcript turns by keyword. Returns timestamps and supports optional since/until date filtering.",
-      inputSchema: searchInput,
-      annotations: readAnnotations
-    },
-    async ({ query, taskId, sessionId, since, until, limit }) => {
-      const normalizedSince = parseOptionalTimestamp(since, "since");
-      if (!normalizedSince.ok) {
-        return toolError(normalizedSince.error);
+    const searchQueries = new Set([query]);
+    try { searchQueries.add(decodeURIComponent(query)); } catch { /* retain literal query */ }
+    const searchResponses = await Promise.all([...searchQueries].map((q) => options.search.search({ query: q, limit: Math.min(100, limit * 5) })));
+    const normalizedQueries = [...searchQueries].map((q) => q.trim().toLocaleLowerCase()).filter(Boolean);
+    const normalized = normalizedQueries[0] ?? query.toLocaleLowerCase();
+    const allowFragment = normalized.length >= 4 && !COMMON_QUERY_FRAGMENTS.has(normalized);
+    const results = new Map<string, { sessionId: string; title: string | null; provider: string | null; providerId: string | null; providerScope: string | null; machineName: string | null; sourceUrl: string | null; messageCount: number | null; lastActivityAt: string | null; match: string; snippet?: string }>();
+    // Exact internal IDs are resolved from recent metadata first. Search hits then add title/message matches.
+    const allRecent: Array<Awaited<ReturnType<TaskSessionMessageService["listRecentSessions"]>>["sessions"][number]> = [];
+    let before: string | undefined;
+    let beforeId: string | undefined;
+    let hasMorePages = true;
+    while (hasMorePages) {
+      const page = await options.transcripts.listRecentSessions({ limit: 100, ...(before === undefined ? {} : { before, ...(beforeId === undefined ? {} : { beforeId }) }) });
+      allRecent.push(...page.sessions);
+      const last = page.sessions.at(-1);
+      if (last === undefined || page.nextBefore === null) {hasMorePages = false;}
+      else {
+        before = last.lastActivityAt.toISOString();
+        beforeId = last.id;
       }
-      const normalizedUntil = parseOptionalTimestamp(until, "until");
-      if (!normalizedUntil.ok) {
-        return toolError(normalizedUntil.error);
-      }
-      const response = await options.search.search({
-        query,
-        limit,
-        ...(taskId === undefined ? {} : { taskId }),
-        ...(sessionId === undefined ? {} : { sessionId }),
-        ...(normalizedSince.value === undefined ? {} : { since: normalizedSince.value }),
-        ...(normalizedUntil.value === undefined ? {} : { until: normalizedUntil.value })
-      });
-      return textResult(response.results.map((result) => ({
-        id: result.messageId ?? `${result.sourceType}:${result.taskId ?? ""}:${result.sessionId ?? ""}`,
-        messageId: result.messageId,
-        messageOrdinal: result.messageOrdinal,
-        messageRole: result.messageRole,
-        occurredAt: result.occurredAt ?? null,
-        parentTaskId: result.parentTaskId,
-        score: result.score,
-        sessionId: result.sessionId,
-        sourceUrl: safeSessionUrl(result.sessionSourceUrl),
-        sessionTitle: result.sessionTitle,
-        snippet: result.snippet,
-        sourceType: result.sourceType,
-        taskId: result.taskId,
-        taskTitle: result.taskTitle
-      })));
     }
-  );
-
-  server.registerTool(
-    "read_history",
-    {
-      title: "Read Tasker transcript history",
-      description:
-        "Read original transcript turns from a session. Defaults to the latest turns (from: 'end'); jump around with from: 'start', messageId (window around a hit), afterOrdinal, or beforeOrdinal.",
-      inputSchema: readInput,
-      annotations: readAnnotations
-    },
-    async ({ sessionId, from, messageId, afterOrdinal, beforeOrdinal, limit }) => {
-      const modeCount = [from, messageId, afterOrdinal, beforeOrdinal].filter(
-        (value) => value !== undefined
-      ).length;
-      if (modeCount > 1) {
-        return toolError(
-          "Specify at most one of from, messageId, afterOrdinal, or beforeOrdinal"
-        );
+    for (const s of allRecent) {
+      const id = s.id.toLocaleLowerCase();
+      const providerId = s.providerId?.toLocaleLowerCase() ?? "";
+      const title = s.displayTitle?.toLocaleLowerCase() ?? "";
+      const match = normalizedQueries.some((q) => id === q || providerId === q) ? "exact_id" : allowFragment && ((id.length >= 4 && normalizedQueries.some((q) => (id.includes(q) || q.includes(id)) && q.length >= 4)) || (providerId.length >= 4 && normalizedQueries.some((q) => (providerId.includes(q) || q.includes(providerId)) && q.length >= 4))) ? "id_fragment" : null;
+      const titleMatch = allowFragment && title.length >= 4 && normalizedQueries.some((q) => title.includes(q) || q.includes(title));
+      if (match || titleMatch) {results.set(s.id, { sessionId: s.id, title: s.displayTitle, provider: s.provider, providerId: s.providerId, providerScope: s.providerScope, machineName: s.machineName, sourceUrl: safeSessionUrl(s.sourceUrl), messageCount: s.messageCount, lastActivityAt: s.lastActivityAt.toISOString(), match: match ?? "title" });}
+    }
+    const literalMatches = allowFragment && options.transcripts.searchLiteralText ? await options.transcripts.searchLiteralText(normalizedQueries) : [];
+    for (const hit of literalMatches) {
+      const metadata = allRecent.find((s) => s.id === hit.sessionId);
+      const existing = results.get(hit.sessionId);
+      const snippet = hit.text.slice(0, 400);
+      if (existing) {
+        if (existing.match !== "exact_id" && existing.match !== "id_fragment") {results.set(hit.sessionId, { ...existing, snippet });}
+      } else {
+        results.set(hit.sessionId, { sessionId: hit.sessionId, title: metadata?.displayTitle ?? null, provider: metadata?.provider ?? null, providerId: metadata?.providerId ?? null, providerScope: metadata?.providerScope ?? null, machineName: metadata?.machineName ?? null, sourceUrl: safeSessionUrl(metadata?.sourceUrl), messageCount: metadata?.messageCount ?? null, lastActivityAt: metadata?.lastActivityAt.toISOString() ?? null, match: "message", snippet });
       }
-
-      try {
-        const slice = await options.transcripts.readTranscript(sessionId, {
-          limit,
-          ...(from === undefined ? {} : { from }),
-          ...(messageId === undefined ? {} : { messageId }),
-          ...(afterOrdinal === undefined ? {} : { afterOrdinal }),
-          ...(beforeOrdinal === undefined ? {} : { beforeOrdinal })
-        });
-        return textResult({
-          sessionId,
-          sessionTitle: slice.session.displayTitle,
-          sourceUrl: safeSessionUrl(slice.session.sourceUrl),
-          totalMessages: slice.totalMessages,
-          lastOrdinal: slice.lastOrdinal,
-          hasMoreBefore: slice.hasMoreBefore,
-          hasMoreAfter: slice.hasMoreAfter,
-          nextBeforeOrdinal: slice.nextBeforeOrdinal,
-          nextAfterOrdinal: slice.nextAfterOrdinal,
-          messages: slice.messages.map(toTurn)
-        });
-      } catch (error) {
-        if (error instanceof NotFoundError) {
-          return toolError(error.message);
+    }
+    for (const searchResponse of searchResponses) {for (const hit of searchResponse.results) {
+      if (!hit.sessionId) {continue;}
+      const existing = results.get(hit.sessionId);
+      if (existing) {
+        if (hit.sourceType === "message" && existing.match !== "exact_id" && existing.match !== "id_fragment") {results.set(hit.sessionId, { ...existing, match: existing.match === "title" ? "title" : "message", snippet: hit.snippet.slice(0, 400) });}
+        continue;
+      }
+      const metadata = allRecent.find((s) => s.id === hit.sessionId);
+      results.set(hit.sessionId, { sessionId: hit.sessionId, title: metadata?.displayTitle ?? hit.sessionTitle, provider: metadata?.provider ?? null, providerId: metadata?.providerId ?? null, providerScope: metadata?.providerScope ?? null, machineName: metadata?.machineName ?? null, sourceUrl: safeSessionUrl(metadata?.sourceUrl ?? hit.sessionSourceUrl), messageCount: metadata?.messageCount ?? null, lastActivityAt: metadata?.lastActivityAt.toISOString() ?? hit.occurredAt ?? null, match: hit.sourceType === "session_title" ? "title" : "message", ...(hit.sourceType === "message" ? { snippet: hit.snippet.slice(0, 400) } : {}) });
+    }}
+    const matchPriority = (match: string) => match === "exact_id" ? 0 : match === "id_fragment" ? 1 : match === "title" ? 2 : match === "message" ? 3 : 4;
+    const sorted = [...results.values()].sort((a, b) => matchPriority(a.match) - matchPriority(b.match) || (b.lastActivityAt ?? "").localeCompare(a.lastActivityAt ?? "") || b.sessionId.localeCompare(a.sessionId));
+    const cursorTime = decodedCursor?.before;
+    const cursorId = decodedCursor?.id;
+    const cursorRank = decodedCursor?.rank;
+    const afterCursor = cursorTime === undefined ? sorted : sorted.filter((s) => {
+      const rank = matchPriority(s.match);
+      const currentRank = cursorRank ?? 0;
+      return rank > currentRank || (rank === currentRank && s.lastActivityAt !== null && (s.lastActivityAt < cursorTime || (s.lastActivityAt === cursorTime && cursorId !== undefined && s.sessionId < cursorId)));
+    });
+    const sessions = afterCursor.slice(0, limit);
+    const last = sessions.at(-1);
+    const hasMore = afterCursor.length > limit;
+    return textResult({ nextCursor: hasMore && last?.lastActivityAt ? encodeCursor({ before: last.lastActivityAt, id: last.sessionId, rank: matchPriority(last.match) }) : null, sessions });
+  });
+  server.registerTool("read_session_history", {
+    title: "Read Tasker session history",
+    description: "Read a session transcript oldest-first. Large messages are split losslessly across pages. Continue with nextCursor until it is null.",
+    inputSchema: readInput,
+    annotations: readAnnotations
+  }, async ({ sessionId, limit, cursor }) => {
+    const cursorValue = cursor === undefined ? null : decodeCursor(cursor);
+    const position = cursor === undefined ? { afterOrdinal: -1, offset: 0, maxOrdinal: null as number | null } : cursorValue !== null && isReadCursor(cursorValue) ? cursorValue : null;
+    if (position === null) {return toolError("Invalid cursor");}
+    try {
+      const slice = await options.transcripts.readTranscript(sessionId, { limit: Math.max(limit, 1), ...(position.afterOrdinal < 0 ? { from: "start" as const } : { afterOrdinal: position.afterOrdinal }) });
+      const maxOrdinal = position.maxOrdinal ?? slice.lastOrdinal;
+      const inputMessages = slice.messages.filter((m) => maxOrdinal === null || m.ordinal <= maxOrdinal);
+      const messages: Array<{ ordinal: number; role: string; text: string; continued: boolean }> = [];
+      let next: { afterOrdinal: number; offset: number; maxOrdinal: number | null } | null = null;
+      let firstOffset = position.offset;
+      for (let i = 0; i < inputMessages.length; i += 1) {
+        const m = inputMessages[i];
+        if (m === undefined) {continue;}
+        const points = Array.from(m.text);
+        let offset = i === 0 ? firstOffset : 0;
+        if (points.length === 0 && offset === 0 && messages.length < limit) {messages.push({ ordinal: m.ordinal, role: m.role, text: "", continued: false });}
+        while (offset < points.length && messages.length < limit) {
+          const end = Math.min(offset + MESSAGE_CHUNK_CODE_POINTS, points.length);
+          messages.push({ ordinal: m.ordinal, role: m.role, text: points.slice(offset, end).join(""), continued: offset > 0 || end < points.length });
+          offset = end;
+          if (offset < points.length) {next = { afterOrdinal: m.ordinal - 1, offset, maxOrdinal }; break;}
         }
-        throw error;
+        firstOffset = 0;
+        if (next || messages.length >= limit) {
+          if (!next && (i + 1 < inputMessages.length || (maxOrdinal !== null && m.ordinal < maxOrdinal))) {next = { afterOrdinal: m.ordinal, offset: 0, maxOrdinal };}
+          break;
+        }
       }
+      if (!next && inputMessages.length > 0) {
+        const last = inputMessages.at(-1);
+        if (last && maxOrdinal !== null && last.ordinal < maxOrdinal) {next = { afterOrdinal: last.ordinal, offset: 0, maxOrdinal };}
+      }
+      return textResult({ sessionId, title: slice.session.displayTitle, sourceUrl: safeSessionUrl(slice.session.sourceUrl), messages, nextCursor: next ? encodeCursor(next) : null });
+    } catch (error) {
+      if (error instanceof NotFoundError) {return { ...textResult({ error: { code: "session_not_found", sessionId } }), isError: true };}
+      throw error;
     }
-  );
-
+  });
   return server;
 }
 
-function parseOptionalTimestamp(
-  value: string | undefined,
-  field: string
-): { readonly ok: true; readonly value: string | undefined } | { readonly error: string; readonly ok: false } {
-  if (value === undefined) {
-    return { ok: true, value: undefined };
-  }
-  const parsed = Date.parse(value);
-  if (Number.isNaN(parsed)) {
-    return { ok: false, error: `Invalid ${field} timestamp: expected an ISO-8601 date or timestamp` };
-  }
-  return { ok: true, value: new Date(parsed).toISOString() };
+function encodeCursor(value: unknown): string { return Buffer.from(JSON.stringify(value)).toString("base64url"); }
+function decodeCursor(value: string): unknown {
+  try { return JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as unknown; } catch { return null; }
 }
-
-function toolError(message: string) {
-  return { ...textResult({ error: message }), isError: true };
+function isSearchCursor(value: unknown): value is { before: string; id?: string; rank?: number } {
+  return typeof value === "object" && value !== null && "before" in value && typeof value.before === "string" && (! ("id" in value) || typeof value.id === "string") && (! ("rank" in value) || (typeof value.rank === "number" && Number.isSafeInteger(value.rank)));
 }
-
-function toTurn(message: {
-  readonly createdAt: Date;
-  readonly id: string;
-  readonly occurredAt: Date | null;
-  readonly ordinal: number;
-  readonly role: string;
-  readonly text: string;
-}): Record<string, unknown> {
-  const truncated = message.text.length > MAX_TURN_CHARACTERS;
-  return {
-    id: message.id,
-    ordinal: message.ordinal,
-    role: message.role,
-    createdAt: message.createdAt.toISOString(),
-    occurredAt: message.occurredAt?.toISOString() ?? null,
-    text: truncated ? `${message.text.slice(0, MAX_TURN_CHARACTERS)}…` : message.text,
-    truncated
-  };
+function isReadCursor(value: unknown): value is { afterOrdinal: number; offset: number; maxOrdinal: number | null } {
+  return typeof value === "object" && value !== null && "afterOrdinal" in value && typeof value.afterOrdinal === "number" && Number.isSafeInteger(value.afterOrdinal) && "offset" in value && typeof value.offset === "number" && Number.isSafeInteger(value.offset) && value.offset >= 0 && "maxOrdinal" in value && (value.maxOrdinal === null || (typeof value.maxOrdinal === "number" && Number.isSafeInteger(value.maxOrdinal)));
 }
-
-function textResult(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
-}
-
+function toolError(message: string) { return { ...textResult({ error: message }), isError: true }; }
+function textResult(value: unknown) { return { content: [{ type: "text" as const, text: JSON.stringify(value) }] }; }
 function originMatches(request: Request): boolean {
   const origin = request.headers.get("Origin");
   if (origin == null) {return true;}
-  try {
-    return new URL(origin).origin === new URL(request.url).origin;
-  } catch {
-    return false;
-  }
+  try { return new URL(origin).origin === new URL(request.url).origin; } catch { return false; }
 }
-
 function noStoreJson(value: unknown, status: number): Response {
-  return new Response(JSON.stringify(value), {
-    headers: { "cache-control": "no-store", "content-type": "application/json; charset=utf-8" },
-    status
-  });
+  return new Response(JSON.stringify(value), { headers: { "cache-control": "no-store", "content-type": "application/json; charset=utf-8" }, status });
 }

@@ -286,7 +286,9 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
       predicates.push(sql`COALESCE(m.last_message_at, s.created_at) >= ${options.since}`);
     }
     if (options.before !== undefined) {
-      predicates.push(sql`COALESCE(m.last_message_at, s.created_at) < ${options.before}`);
+      predicates.push(options.beforeId === undefined
+        ? sql`COALESCE(m.last_message_at, s.created_at) < ${options.before}`
+        : sql`(COALESCE(m.last_message_at, s.created_at) < ${options.before} OR (COALESCE(m.last_message_at, s.created_at) = ${options.before} AND s.id < ${options.beforeId}))`);
     }
 
     const result = await sql<RecentSessionRow>`
@@ -295,6 +297,9 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
         s.display_title,
         s.source_url,
         s.provider,
+        s.provider_id,
+        s.provider_scope,
+        s.machine_name,
         s.task_id,
         t.title AS task_title,
         s.created_at,
@@ -337,6 +342,9 @@ type RecentSessionRow = {
   readonly last_ordinal: number | string | null;
   readonly message_count: number | string;
   readonly provider: string;
+  readonly provider_id: string | null;
+  readonly provider_scope: string | null;
+  readonly machine_name: string | null;
   readonly source_url: string | null;
   readonly task_id: string | null;
   readonly task_title: string | null;
@@ -351,6 +359,9 @@ function toRecentTaskSession(row: RecentSessionRow): RecentTaskSession {
     lastOrdinal: row.last_ordinal == null ? null : Number(row.last_ordinal),
     messageCount: Number(row.message_count),
     provider: row.provider,
+    providerId: row.provider_id,
+    providerScope: row.provider_scope,
+    machineName: row.machine_name,
     sourceUrl: safeSessionUrl(row.source_url),
     taskId: row.task_id,
     taskTitle: row.task_title

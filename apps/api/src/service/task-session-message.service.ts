@@ -131,6 +131,10 @@ export class TaskSessionMessageService {
     return this.sessions.listRecent(options);
   }
 
+  public async searchLiteralText(queries: readonly string[]) {
+    return this.messages.searchLiteralText(queries);
+  }
+
   public async readTranscript(
     sessionId: TaskSessionId,
     options: ReadTaskSessionTranscriptOptions

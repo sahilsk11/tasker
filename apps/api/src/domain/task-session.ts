@@ -47,6 +47,7 @@ export type ClaimTaskSessionInput = SessionContext & {
 };
 
 export type ListRecentTaskSessionsOptions = {
+  readonly beforeId?: string;
   readonly before?: string;
   readonly limit?: number;
   readonly since?: string;
@@ -61,6 +62,9 @@ export type RecentTaskSession = {
   readonly lastOrdinal: number | null;
   readonly messageCount: number;
   readonly provider: SessionProvider;
+  readonly providerId: string | null;
+  readonly providerScope: string | null;
+  readonly machineName: string | null;
   readonly sourceUrl: string | null;
   readonly taskId: TaskId | null;
   readonly taskTitle: string | null;

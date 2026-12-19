@@ -1,6 +1,6 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { randomUUID } from "node:crypto";
-import { sql, type Insertable, type Kysely, type Transaction } from "kysely";
+import { type Insertable, type Kysely, type Transaction } from "kysely";
 import { DEFAULT_SESSION_MESSAGES_LIMIT } from "../command/task-session-message.command.js";
 import type {
   Database,
@@ -45,7 +45,6 @@ export type AppendSessionMessagesResult =
     };
 
 export type TaskSessionMessageRepository = {
-  readonly searchLiteralText: (queries: readonly string[], limit?: number) => Promise<ReadonlyArray<{ sessionId: string; ordinal: number; text: string }>>;
   readonly appendBatch: (
     sessionId: TaskSessionId,
     messages: readonly PreparedTaskSessionMessage[],
@@ -87,21 +86,6 @@ export class SqliteTaskSessionMessageRepository
     options?: SqliteTaskSessionMessageRepositoryOptions
   ) {
     this.d1 = options?.d1;
-  }
-
-  public async searchLiteralText(queries: readonly string[], limit = 500): Promise<ReadonlyArray<{ sessionId: string; ordinal: number; text: string }>> {
-    const clauses = queries.flatMap((query) => {
-      const folded = query.toLocaleLowerCase();
-      return [
-        sql<boolean>`instr(lower(text), ${folded}) > 0`,
-        sql<boolean>`length(text) >= 12 AND instr(${folded}, lower(text)) > 0`
-      ];
-    });
-    if (clauses.length === 0) {return [];}
-    const rows = await this.db.selectFrom("session_messages").select(["session_id", "ordinal", "text"])
-      .where(sql<boolean>`(${sql.join(clauses, sql` OR `)})`)
-      .orderBy(sql<string>`COALESCE(occurred_at, created_at)`, "desc").orderBy("id", "desc").limit(limit).execute();
-    return rows.map((row) => ({ sessionId: row.session_id, ordinal: row.ordinal, text: row.text }));
   }
 
   public async appendBatch(

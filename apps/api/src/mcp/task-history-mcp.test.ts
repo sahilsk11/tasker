@@ -4,6 +4,7 @@ import { generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { NotFoundError } from "../service/errors.js";
 import type { RecentTaskSession, TaskSession } from "../domain/task-session.js";
 import type { TaskSessionMessage, TaskSessionTranscriptSlice } from "../domain/task-session-message.js";
+import type { HistorySessionSearchPage } from "../domain/task-session.js";
 import type { TaskHistoryMcpOptions } from "./task-history-mcp.js";
 import { handleTaskHistoryMcp, TASK_HISTORY_MCP_INSTRUCTIONS } from "./task-history-mcp.js";
 import { createAccessAssertionVerifier, TASKER_ACCESS_ISSUER } from "./access.js";
@@ -20,8 +21,7 @@ const sampleSlice: TaskSessionTranscriptSlice = { hasMoreAfter: false, hasMoreBe
 
 function options(overrides: Partial<TaskHistoryMcpOptions> = {}): TaskHistoryMcpOptions {
   return { accessAudience: audience, verifyAccessAssertion: verifier,
-    search: { search: () => Promise.resolve({ failedJobs: 0, indexedDocuments: 1, mode: "lexical", pendingJobs: 0, results: [], semanticStatus: "ready" }) },
-    transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [sampleRecentSession] }), readTranscript: () => Promise.resolve(sampleSlice) }, ...overrides };
+    transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [sampleRecentSession] }), readTranscript: () => Promise.resolve(sampleSlice), searchHistorySessions: () => Promise.resolve({ results: [{ ...sampleRecentSession, match: { kind: "exact_id" } }], hasMore: false } satisfies HistorySessionSearchPage) }, ...overrides };
 }
 async function assertion(claims: { aud?: string | string[]; exp?: number; iss?: string } = {}): Promise<string> {
   return new SignJWT({}).setProtectedHeader({ alg: "RS256", kid: "test-key" }).setIssuer(claims.iss ?? TASKER_ACCESS_ISSUER).setAudience(claims.aud ?? audience).setExpirationTime(claims.exp ?? Math.floor(Date.now() / 1000) + 120).sign(privateKey);
@@ -31,7 +31,7 @@ async function send(method: string, params: unknown, opts = options(), jwt?: str
 }
 type RpcBody = { result: { content: ReadonlyArray<{ text: string }>; instructions?: string; isError?: boolean; serverInfo: { name: string }; tools: ReadonlyArray<{ name: string; annotations?: { readOnlyHint?: boolean } }> } };
 const body = async (r: Response) => await r.json() as RpcBody;
-type Payload = { error?: string | { code: string; sessionId: string }; sessions?: Array<{ sessionId: string; match: string; providerScope: string | null; snippet?: string }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
+type Payload = { error?: string | { code: string; sessionId: string; hint: string }; sessions?: Array<{ sessionId: string; match: { kind: string; snippet?: string }; providerScope: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
 const payload = (b: RpcBody) => JSON.parse(b.result.content[0]?.text ?? "") as Payload;
 
 void test("MCP exposes only search_sessions and read_session_history", async () => {
@@ -45,17 +45,17 @@ void test("MCP exposes only search_sessions and read_session_history", async () 
   assert.ok(recentSession);
   assert.equal(recentSession.sessionId, "session-1");
   assert.equal(recentSession.providerScope, "env-1");
-  assert.equal(recentSession.match, "recent");
+  assert.equal(recentSession.match.kind, "recent");
   const searched = payload(await body(await send("tools/call", { name: "search_sessions", arguments: { query: "thread-1" } })));
   const foundSession = searched.sessions?.[0];
   assert.ok(foundSession);
-  assert.equal(foundSession.match, "exact_id");
+  assert.equal(foundSession.match.kind, "exact_id");
 });
 
 void test("read_session_history returns full text oldest-first and carries lossless Unicode continuation", async () => {
   const longText = "🙂e\u0301".repeat(9_000);
   const oversized = { ...sampleMessage, ordinal: 2, text: longText };
-  const opts = options({ transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }), readTranscript: (_id, request) => Promise.resolve({ ...sampleSlice, lastOrdinal: 2, messages: request.afterOrdinal === undefined ? [sampleMessage, oversized] : [oversized], session: sampleSession }) } });
+  const opts = options({ transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }), readTranscript: (_id, request) => Promise.resolve({ ...sampleSlice, lastOrdinal: 2, messages: request.afterOrdinal === undefined ? [sampleMessage, oversized] : [oversized], session: sampleSession }), searchHistorySessions: () => Promise.resolve({ results: [], hasMore: false }) } });
   const first = payload(await body(await send("tools/call", { name: "read_session_history", arguments: { sessionId: "session-1", limit: 2 } }, opts)));
   const firstMessages = first.messages;
   assert.ok(firstMessages);
@@ -75,10 +75,10 @@ void test("read_session_history returns full text oldest-first and carries lossl
 });
 
 void test("unknown sessions use structured session_not_found errors and malformed cursors are rejected", async () => {
-  const opts = options({ transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }), readTranscript: () => Promise.reject(new NotFoundError("gone")) } });
+  const opts = options({ transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }), readTranscript: () => Promise.reject(new NotFoundError("gone")), searchHistorySessions: () => Promise.resolve({ results: [], hasMore: false }) } });
   const missing = await body(await send("tools/call", { name: "read_session_history", arguments: { sessionId: "missing" } }, opts));
   assert.equal(missing.result.isError, true);
-  assert.deepEqual(payload(missing).error, { code: "session_not_found", sessionId: "missing" });
+  assert.deepEqual(payload(missing).error, { code: "session_not_found", sessionId: "missing", hint: "Use search_sessions to find an available sessionId." });
   const invalid = await body(await send("tools/call", { name: "search_sessions", arguments: { cursor: "bad" } }));
   assert.equal(invalid.result.isError, true);
 });

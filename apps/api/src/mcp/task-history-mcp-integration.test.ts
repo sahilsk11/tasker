@@ -23,33 +23,79 @@ void test("the two MCP tools search and read real SQLite session history", async
       { externalId: "two", ordinal: 1, role: "assistant", text: "The rollout completed safely" }
     ] });
     for (let i = 0; i < 10; i += 1) {if (await runtime.services.memorySearch.processPendingJobs(20) === 0) {break;}}
+    const ambiguousA = await runtime.repositories.session.create({ provider: "t3", providerId: "ambiguous-history-id", providerScope: "scope-a" });
+    const ambiguousB = await runtime.repositories.session.create({ provider: "codex", providerId: "ambiguous-history-id", providerScope: "scope-b" });
+    const scopedOnly = await runtime.repositories.session.create({ provider: "t3", providerId: "different-provider-id", providerScope: "scope-only-history-marker" });
+    const urlSession = await runtime.repositories.session.create({ provider: "t3", providerId: "url-id", providerScope: "another-scope", sourceUrl: "https://history.example.test/sessions/url-only-marker" });
+    const manyMessages = await runtime.repositories.session.create({ provider: "t3", providerId: "many-messages" });
+    await runtime.services.sessionMessage.pushMessages(manyMessages.id, { messages: Array.from({ length: 501 }, (_, ordinal) => ({ externalId: `many-${String(ordinal)}`, ordinal, role: "user", text: ordinal === 500 ? "needle after five hundred messages" : `ordinary message ${String(ordinal)}` })) });
+    const oversized = await runtime.repositories.session.create({ provider: "t3", providerId: "oversized-history" });
+    const oversizedText = "🙂e\u0301".repeat(12_000);
+    await runtime.services.sessionMessage.pushMessages(oversized.id, { messages: [{ externalId: "oversized", ordinal: 0, role: "assistant", text: oversizedText }] });
     const jwt = await new SignJWT({}).setProtectedHeader({ alg: "RS256", kid: "integration-key" }).setIssuer(TASKER_ACCESS_ISSUER).setAudience(audience).setExpirationTime(Math.floor(Date.now() / 1000) + 120).sign(privateKey);
-    const call = async (name: string, args: Record<string, unknown>) => {
-      const response = await handleTaskHistoryMcp(new Request("https://tasker-mcp.test/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "Cf-Access-Jwt-Assertion": jwt }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), { accessAudience: audience, search: runtime.services.memorySearch, transcripts: runtime.services.sessionMessage, verifyAccessAssertion: verifier });
+    const call = async (name: string, args: Record<string, unknown>, expectError = false) => {
+      const response = await handleTaskHistoryMcp(new Request("https://tasker-mcp.test/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "Cf-Access-Jwt-Assertion": jwt }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), { accessAudience: audience, transcripts: runtime.services.sessionMessage, verifyAccessAssertion: verifier });
       const result = await response.json() as { result: { content: Array<{ text: string }>; isError?: boolean } };
-      assert.equal(result.result.isError, undefined, result.result.content[0]?.text);
-      return JSON.parse(result.result.content[0]?.text ?? "") as { sessions?: Array<{ sessionId: string; match: string; providerScope: string | null; snippet?: string }>; messages?: Array<{ ordinal: number }>; nextCursor?: string | null };
+      assert.equal(result.result.isError, expectError ? true : undefined, result.result.content[0]?.text);
+      return JSON.parse(result.result.content[0]?.text ?? "") as { sessions?: Array<{ sessionId: string; match: { kind: string; snippet?: string }; providerScope: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
     };
     const exact = await call("search_sessions", { query: "thread-integration" });
     const exactSession = exact.sessions?.[0];
     assert.ok(exactSession);
-    assert.equal(exactSession.match, "exact_id");
+    assert.equal(exactSession.match.kind, "exact_id");
     assert.equal(exactSession.providerScope, "machine-a");
     const byMessage = await call("search_sessions", { query: "deploymarker" });
     const messageSession = byMessage.sessions?.[0];
     assert.ok(messageSession);
     assert.equal(messageSession.sessionId, session.id);
-    assert.equal(messageSession.match, "message");
-    assert.match(messageSession.snippet ?? "", /deploymarker/);
+    assert.equal(messageSession.match.kind, "message");
+    assert.match(messageSession.match.snippet ?? "", /deploymarker/);
     const literalSubstring = await call("search_sessions", { query: "ploymarker" });
     const substringSession = literalSubstring.sessions?.[0];
     assert.ok(substringSession);
     assert.equal(substringSession.sessionId, session.id);
-    assert.equal(substringSession.match, "message");
+    assert.equal(substringSession.match.kind, "message");
     const containingQuery = await call("search_sessions", { query: "We discussed deploymarker rollout with extra context" });
     const containingSession = containingQuery.sessions?.[0];
     assert.ok(containingSession);
     assert.equal(containingSession.sessionId, session.id);
+    const encodedId = await call("search_sessions", { query: "%61mbiguous-history-id" });
+    assert.deepEqual(new Set(encodedId.sessions?.map((item) => item.sessionId)), new Set([ambiguousA.id, ambiguousB.id]));
+    const prefixedId = await call("search_sessions", { query: "prefix ambiguous-history-id suffix" });
+    assert.deepEqual(new Set(prefixedId.sessions?.map((item) => item.sessionId)), new Set([ambiguousA.id, ambiguousB.id]));
+    const scopeOnly = await call("search_sessions", { query: "scope-only-history-marker" });
+    assert.equal(scopeOnly.sessions?.some((item) => item.sessionId === scopedOnly.id), false);
+    const fullUrl = await call("search_sessions", { query: "https://history.example.test/sessions/url-only-marker" });
+    assert.equal(fullUrl.sessions?.[0]?.sessionId, urlSession.id);
+    const urlFragment = await call("search_sessions", { query: "url-only-marker" });
+    assert.equal(urlFragment.sessions?.some((item) => item.sessionId === urlSession.id), false);
+    const lateMessage = await call("search_sessions", { query: "needle after five hundred" });
+    assert.equal(lateMessage.sessions?.[0]?.sessionId, manyMessages.id);
+
+    const tiedFirst = await call("search_sessions", { query: "ambiguous-history-id", limit: 1 });
+    assert.ok(tiedFirst.nextCursor);
+    const tiedSecond = await call("search_sessions", { query: "ambiguous-history-id", limit: 1, cursor: tiedFirst.nextCursor });
+    assert.equal(tiedSecond.sessions?.length, 1);
+    const tiedSecondSession = tiedSecond.sessions[0];
+    assert.ok(tiedSecondSession);
+    assert.notEqual(tiedSecondSession.sessionId, tiedFirst.sessions?.[0]?.sessionId);
+    const crossedSearch = await call("search_sessions", { query: "different-query", limit: 1, cursor: tiedFirst.nextCursor }, true);
+    assert.equal(crossedSearch.sessions, undefined);
+
+    const oversizedPage = await call("read_session_history", { sessionId: oversized.id, limit: 25 });
+    assert.ok(oversizedPage.nextCursor);
+    const oversizedChunks = [...(oversizedPage.messages ?? [])];
+    assert.ok(oversizedChunks.reduce((sum, item) => sum + Array.from(item.text).length, 0) <= 16_000);
+    let continuation: string | null = oversizedPage.nextCursor ?? null;
+    while (continuation !== null) {
+      const nextPage = await call("read_session_history", { sessionId: oversized.id, limit: 25, cursor: continuation });
+      oversizedChunks.push(...(nextPage.messages ?? []));
+      assert.ok((nextPage.messages ?? []).reduce((sum, item) => sum + Array.from(item.text).length, 0) <= 16_000);
+      continuation = nextPage.nextCursor ?? null;
+    }
+    assert.equal(oversizedChunks.map((item) => item.text).join(""), oversizedText);
+    const crossedRead = await call("read_session_history", { sessionId: manyMessages.id, cursor: oversizedPage.nextCursor }, true);
+    assert.equal(crossedRead.messages, undefined);
     const history = await call("read_session_history", { sessionId: session.id, limit: 1 });
     const historyMessages = history.messages;
     assert.ok(historyMessages);

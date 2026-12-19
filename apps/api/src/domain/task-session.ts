@@ -75,6 +75,20 @@ export type RecentTaskSessionsPage = {
   readonly sessions: readonly RecentTaskSession[];
 };
 
+export type HistorySessionMatchKind = "exact_id" | "id_fragment" | "title" | "message";
+export type HistorySessionSearchAfter = {
+  readonly rank: number;
+  readonly lastActivityAt: string;
+  readonly sessionId: string;
+};
+export type HistorySessionSearchResult = RecentTaskSession & {
+  readonly match: { readonly kind: HistorySessionMatchKind; readonly snippet?: string };
+};
+export type HistorySessionSearchPage = {
+  readonly results: readonly HistorySessionSearchResult[];
+  readonly hasMore: boolean;
+};
+
 export const t3SessionProvider: SessionProvider = "t3";
 
 export type SessionSourceIdentity = {

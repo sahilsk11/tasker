@@ -13,6 +13,7 @@ import type {
 } from "../domain/task-session-message.js";
 import type {
   ListRecentTaskSessionsOptions,
+  HistorySessionSearchAfter,
   RecentTaskSessionsPage,
   TaskSessionId
 } from "../domain/task-session.js";
@@ -131,8 +132,11 @@ export class TaskSessionMessageService {
     return this.sessions.listRecent(options);
   }
 
-  public async searchLiteralText(queries: readonly string[]) {
-    return this.messages.searchLiteralText(queries);
+  public async searchHistorySessions(
+    terms: readonly string[],
+    options: { limit: number; after?: HistorySessionSearchAfter }
+  ) {
+    return this.sessions.searchHistory(terms, options);
   }
 
   public async readTranscript(

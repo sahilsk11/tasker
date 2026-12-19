@@ -345,17 +345,26 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
 
     const exactId = sql<boolean>`EXISTS (SELECT 1 FROM query_terms AS q WHERE
       lower(s.id) = q.term OR lower(s.provider_id) = q.term OR lower(s.source_url) = q.term)`;
-    const idFragment = sql<boolean>`EXISTS (SELECT 1 FROM query_terms AS q WHERE
+    const idFragment = sql<boolean>`EXISTS (SELECT 1 FROM query_terms AS q WHERE length(q.term) >= 6 AND (
       instr(lower(s.id), q.term) > 0 OR instr(lower(s.provider_id), q.term) > 0
-      OR (length(s.id) >= 4 AND instr(q.term, lower(s.id)) > 0)
-      OR (length(coalesce(s.provider_id, '')) >= 4 AND instr(q.term, lower(s.provider_id)) > 0))`;
-    const titleMatch = sql<boolean>`EXISTS (SELECT 1 FROM query_terms AS q WHERE
+      OR (length(s.id) >= 6 AND instr(q.term, lower(s.id)) > 0)
+      OR (length(coalesce(s.provider_id, '')) >= 6 AND instr(q.term, lower(s.provider_id)) > 0)))`;
+    const topicWords = /\s/u.test(normalized[0] ?? "")
+      ? [...new Set((normalized[0] ?? "").match(/[\p{L}\p{N}_-]+/gu) ?? [])].filter((word) => word.length >= 3)
+      : [];
+    const topicTitle = topicWords.length > 1
+      ? sql<boolean>`(${sql.join(topicWords.map((word) => sql<boolean>`instr(lower(coalesce(s.display_title, '')), ${word}) > 0`), sql` AND `)})`
+      : sql<boolean>`0`;
+    const topicMessage = topicWords.length > 1
+      ? sql<boolean>`(${sql.join(topicWords.map((word) => sql<boolean>`instr(lower(searched_message.text), ${word}) > 0`), sql` AND `)})`
+      : sql<boolean>`0`;
+    const titleMatch = sql<boolean>`(${topicTitle} OR EXISTS (SELECT 1 FROM query_terms AS q WHERE
       instr(lower(coalesce(s.display_title, '')), q.term) > 0
-      OR (length(coalesce(s.display_title, '')) >= 4 AND instr(q.term, lower(s.display_title)) > 0))`;
+      OR (length(coalesce(s.display_title, '')) >= 4 AND instr(q.term, lower(s.display_title)) > 0)))`;
     const messageExists = sql<boolean>`EXISTS (SELECT 1 FROM session_messages AS searched_message
-      WHERE searched_message.session_id = s.id AND EXISTS (SELECT 1 FROM query_terms AS q WHERE
+      WHERE searched_message.session_id = s.id AND (${topicMessage} OR EXISTS (SELECT 1 FROM query_terms AS q WHERE
         instr(lower(searched_message.text), q.term) > 0
-        OR (length(searched_message.text) >= 12 AND instr(q.term, lower(searched_message.text)) > 0)))`;
+        OR (length(searched_message.text) >= 12 AND instr(q.term, lower(searched_message.text)) > 0))))`;
     const rank = sql<number>`CASE WHEN ${exactId} THEN 0 WHEN ${idFragment} THEN 1 WHEN ${titleMatch} THEN 2 ELSE 3 END`;
     const predicates = [sql<boolean>`s.claimed_at IS NOT NULL`, sql<boolean>`(${exactId} OR ${idFragment} OR ${titleMatch} OR ${messageExists})`];
     if (options.after !== undefined) {
@@ -377,8 +386,8 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
         CASE WHEN ${exactId} THEN NULL WHEN ${idFragment} THEN NULL WHEN ${titleMatch} THEN NULL
           ELSE (SELECT substr(searched_message.text, 1, 400) FROM session_messages AS searched_message
             WHERE searched_message.session_id = s.id
-              AND EXISTS (SELECT 1 FROM query_terms AS q WHERE instr(lower(searched_message.text), q.term) > 0
-                OR (length(searched_message.text) >= 12 AND instr(q.term, lower(searched_message.text)) > 0))
+              AND (${topicMessage} OR EXISTS (SELECT 1 FROM query_terms AS q WHERE instr(lower(searched_message.text), q.term) > 0
+                OR (length(searched_message.text) >= 12 AND instr(q.term, lower(searched_message.text)) > 0)))
             ORDER BY searched_message.ordinal ASC LIMIT 1)
         END AS snippet
       FROM sessions AS s

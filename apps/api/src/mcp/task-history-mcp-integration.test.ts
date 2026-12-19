@@ -69,6 +69,10 @@ void test("the two MCP tools search and read real SQLite session history", async
     assert.equal(fullUrl.sessions?.[0]?.sessionId, urlSession.id);
     const urlFragment = await call("search_sessions", { query: "url-only-marker" });
     assert.equal(urlFragment.sessions?.some((item) => item.sessionId === urlSession.id), false);
+    const topic = await call("search_sessions", { query: "rollout deploymarker" });
+    assert.ok(topic.sessions?.some((item) => item.sessionId === session.id));
+    const tinyFragment = await call("search_sessions", { query: "mcp" });
+    assert.ok(tinyFragment.sessions?.every((item) => item.match.kind !== "id_fragment"));
     const lateMessage = await call("search_sessions", { query: "needle after five hundred" });
     assert.equal(lateMessage.sessions?.[0]?.sessionId, manyMessages.id);
 

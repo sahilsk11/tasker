@@ -47,6 +47,7 @@ export type ClaimTaskSessionInput = SessionContext & {
 };
 
 export type ListRecentTaskSessionsOptions = {
+  readonly beforeId?: string;
   readonly before?: string;
   readonly limit?: number;
   readonly since?: string;
@@ -61,6 +62,9 @@ export type RecentTaskSession = {
   readonly lastOrdinal: number | null;
   readonly messageCount: number;
   readonly provider: SessionProvider;
+  readonly providerId: string | null;
+  readonly providerScope: string | null;
+  readonly machineName: string | null;
   readonly sourceUrl: string | null;
   readonly taskId: TaskId | null;
   readonly taskTitle: string | null;
@@ -69,6 +73,20 @@ export type RecentTaskSession = {
 export type RecentTaskSessionsPage = {
   readonly nextBefore: string | null;
   readonly sessions: readonly RecentTaskSession[];
+};
+
+export type HistorySessionMatchKind = "exact_id" | "id_fragment" | "title" | "message";
+export type HistorySessionSearchAfter = {
+  readonly rank: number;
+  readonly lastActivityAt: string;
+  readonly sessionId: string;
+};
+export type HistorySessionSearchResult = RecentTaskSession & {
+  readonly match: { readonly kind: HistorySessionMatchKind; readonly snippet?: string };
+};
+export type HistorySessionSearchPage = {
+  readonly results: readonly HistorySessionSearchResult[];
+  readonly hasMore: boolean;
 };
 
 export const t3SessionProvider: SessionProvider = "t3";

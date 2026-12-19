@@ -179,6 +179,25 @@ identity, matching passages, and source links are still returned. Linking,
 unlinking, and renaming a conversation reindexes its context without copying
 its messages. The UI shows task navigation only when a task exists.
 
+### Hosted history MCP
+
+The read-only MCP endpoint is `/mcp` on the configured MCP hostname. It exposes
+two tools:
+
+- `search_sessions({ query?, limit?, cursor? })` finds sessions by exact ID,
+  ID fragment, title, or indexed transcript text. Omit `query` to browse recent
+  activity. Results identify the internal `sessionId` and retain provider
+  scope so similarly named sessions from different machines remain distinct.
+- `read_session_history({ sessionId, limit?, cursor? })` reads user and
+  assistant messages oldest-first. Follow `nextCursor` until it is `null`.
+  Large messages are returned in Unicode-safe pieces with the same ordinal and
+  `continued: true` on partial pieces; concatenating those pieces restores the
+  original text exactly. Unknown sessions return a `session_not_found` error.
+
+`search_sessions` defaults to 10 results; `read_session_history` defaults to
+25 messages. Search limits are 1–20 and history limits are 1–25. Cursors are
+opaque and should be passed back unchanged.
+
 SQLite migration 000022 / D1 migration 0007 queues titles and messages already
 saved in standalone sessions. Existing linked search documents and pending
 jobs are preserved. The regular bounded background worker drains the backfill;

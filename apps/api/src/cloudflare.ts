@@ -132,7 +132,6 @@ app.all("/mcp", (c) => {
   const services = createCloudServices(c.env.DB, new URL(c.req.url).origin);
   return handleTaskHistoryMcp(c.req.raw, {
     ...(c.env.TASKER_MCP_ACCESS_AUD === undefined ? {} : { accessAudience: c.env.TASKER_MCP_ACCESS_AUD }),
-    search: services.memorySearch,
     transcripts: services.sessionMessages
   });
 });

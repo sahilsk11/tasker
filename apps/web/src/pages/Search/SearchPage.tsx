@@ -1,51 +1,32 @@
+import { SESSION_HISTORY_DEFAULT_RESULTS, SESSION_HISTORY_MAX_QUERY_LENGTH } from "@tasker/core";
 import { useQuery } from "@tanstack/react-query";
-import { Search, X } from "lucide-react";
+import { ArrowLeft, Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { searchTaskMemory, type TaskMemorySearchResponse } from "@/api/task-memory-search";
-import { MemorySearchResultCard } from "@/components/MemorySearchResultCard";
-import { Badge } from "@/components/ui/badge";
+import { listHistoryProviders } from "@/api/session-history";
+import { SessionResults } from "@/components/history/SessionResults";
+import { SessionTranscript } from "@/components/history/SessionTranscript";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
-import { groupResultsByTask, parseSearchView, type SearchView } from "@/lib/search-playground";
-import { cn } from "@/lib/utils";
 
-const views: ReadonlyArray<{ readonly label: string; readonly value: SearchView }> = [
-  { label: "Sessions", value: "sessions" },
-  { label: "Tasks", value: "tasks" }
-];
-const limits = [5, 12, 20] as const;
-const defaultLimit = 12;
-
-type TimedResponse = { readonly elapsedMs: number; readonly response: TaskMemorySearchResponse };
+const limits = [5, SESSION_HISTORY_DEFAULT_RESULTS, 20];
 
 export function SearchPage(): React.JSX.Element {
   const [params, setParams] = useSearchParams();
   const urlQuery = params.get("q") ?? "";
-  const view = parseSearchView(params.get("view"));
+  const query = urlQuery.trim().slice(0, SESSION_HISTORY_MAX_QUERY_LENGTH);
+  const provider = params.get("provider") ?? "";
   const limit = parseLimit(params.get("limit"));
+  const sessionId = params.get("session");
   const [draft, setDraft] = useState(urlQuery);
-  const query = urlQuery.trim();
+  const providers = useQuery({ queryFn: listHistoryProviders, queryKey: ["history-providers"] });
 
   useEffect(() => {
     setDraft(urlQuery);
   }, [urlQuery]);
 
-  const search = useQuery({
-    enabled: query.length > 0,
-    queryFn: async (): Promise<TimedResponse> => {
-      const startedAt = performance.now();
-      const response = await searchTaskMemory(query, limit);
-      return { elapsedMs: Math.round(performance.now() - startedAt), response };
-    },
-    queryKey: ["search-playground", query, limit],
-    refetchInterval: (state) =>
-      state.state.data?.response.semanticStatus === "indexing" ? 1_000 : false,
-    staleTime: 5_000
-  });
-
-  const update = (changes: Readonly<Record<string, string | null>>): void => {
+  const withChanges = (changes: Readonly<Record<string, string | null>>): URLSearchParams => {
     const next = new URLSearchParams(params);
     for (const [key, value] of Object.entries(changes)) {
       if (value == null || value === "") {
@@ -54,7 +35,10 @@ export function SearchPage(): React.JSX.Element {
         next.set(key, value);
       }
     }
-    setParams(next, { replace: true });
+    return next;
+  };
+  const update = (changes: Readonly<Record<string, string | null>>): void => {
+    setParams(withChanges({ ...changes, session: null }), { replace: true });
   };
 
   return (
@@ -65,7 +49,7 @@ export function SearchPage(): React.JSX.Element {
             <h1 className="truncate text-2xl font-extrabold tracking-[-0.01em] text-[#f4f5f7] sm:text-3xl">
               <Link to="/">Tasker</Link>
             </h1>
-            <span className="text-sm text-muted-foreground">/ Search playground</span>
+            <span className="text-sm text-muted-foreground">/ Search</span>
           </div>
         </header>
 
@@ -80,11 +64,12 @@ export function SearchPage(): React.JSX.Element {
           <div className="relative w-full sm:max-w-xl">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
-              aria-label="Search saved conversations and tasks"
+              maxLength={SESSION_HISTORY_MAX_QUERY_LENGTH}
+              aria-label="Search saved conversations"
               autoFocus
               className="h-10 pl-9 pr-10"
               onChange={(event) => setDraft(event.target.value)}
-              placeholder="Search tasks, sessions, and messages..."
+              placeholder="Search titles, messages, or IDs. Empty shows recent."
               value={draft}
             />
             {draft.length === 0 ? null : (
@@ -102,153 +87,54 @@ export function SearchPage(): React.JSX.Element {
               </Button>
             )}
           </div>
-          <div aria-label="Group results by" className="flex rounded-md border border-border p-0.5" role="group">
-            {views.map((option) => (
-              <button
-                aria-pressed={view === option.value}
-                className={cn(
-                  "h-9 rounded px-3 text-sm font-medium transition-colors",
-                  view === option.value
-                    ? "bg-secondary text-foreground"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-                key={option.value}
-                onClick={() => update({ view: option.value === "sessions" ? null : option.value })}
-                type="button"
-              >
-                {option.label}
-              </button>
+          <NativeSelect
+            aria-label="Provider"
+            className="h-10 sm:w-40"
+            onChange={(event) => update({ provider: event.target.value })}
+            value={provider}
+          >
+            <option value="">All providers</option>
+            {(providers.data?.providers ?? []).map((option) => (
+              <option key={option} value={option}>{option}</option>
             ))}
-          </div>
+          </NativeSelect>
           <NativeSelect
             aria-label="Result limit"
             className="h-10 sm:w-32"
-            onChange={(event) => update({ limit: event.target.value === String(defaultLimit) ? null : event.target.value })}
+            onChange={(event) => update({ limit: event.target.value === String(SESSION_HISTORY_DEFAULT_RESULTS) ? null : event.target.value })}
             value={String(limit)}
           >
             {limits.map((option) => (
-              <option key={option} value={option}>{option} results</option>
+              <option key={option} value={option}>{option} per page</option>
             ))}
           </NativeSelect>
         </form>
 
         <div className="mx-auto w-full max-w-[76rem]">
-          <SearchBody
-            data={search.data}
-            error={search.error}
-            isLoading={search.isLoading}
-            query={query}
-            view={view}
-          />
+          {sessionId == null ? (
+            <SessionResults
+              args={{
+                ...(query === "" ? {} : { query }),
+                ...(provider === "" ? {} : { provider }),
+                limit
+              }}
+              getSessionLink={(id) => `/search?${withChanges({ session: id }).toString()}`}
+            />
+          ) : (
+            <div className="grid gap-4">
+              <Button asChild className="justify-self-start" variant="ghost">
+                <Link to={`/search?${withChanges({ session: null }).toString()}`}><ArrowLeft className="size-4" />Results</Link>
+              </Button>
+              <SessionTranscript key={sessionId} sessionId={sessionId} />
+            </div>
+          )}
         </div>
       </div>
     </main>
   );
 }
 
-function SearchBody({
-  data,
-  error,
-  isLoading,
-  query,
-  view
-}: {
-  readonly data: TimedResponse | undefined;
-  readonly error: unknown;
-  readonly isLoading: boolean;
-  readonly query: string;
-  readonly view: SearchView;
-}): React.JSX.Element {
-  if (query.length === 0) {
-    return (
-      <p className="rounded-xl border border-dashed border-border px-6 py-10 text-center text-sm text-muted-foreground">
-        Search every saved conversation and task. Try a phrase you remember saying.
-      </p>
-    );
-  }
-  if (error != null) {
-    return (
-      <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-        {error instanceof Error ? error.message : "Search failed. Try again."}
-      </div>
-    );
-  }
-  if (isLoading || data == null) {
-    return <p role="status" className="py-8 text-center text-sm text-muted-foreground">Searching…</p>;
-  }
-
-  const { elapsedMs, response } = data;
-  return (
-    <section aria-label="Search results" className="grid gap-4">
-      <IndexStats elapsedMs={elapsedMs} response={response} />
-      {response.results.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-border px-6 py-10 text-center text-sm text-muted-foreground">
-          {response.semanticStatus === "indexing"
-            ? "Keyword index is still updating. Results will update automatically."
-            : `No matches found for “${query}”.`}
-        </p>
-      ) : view === "sessions" ? (
-        <ol className="grid gap-3">
-          {response.results.map((result) => (
-            <MemorySearchResultCard
-              key={result.sessionId ?? result.taskId}
-              query={query}
-              result={result}
-              showScore
-            />
-          ))}
-        </ol>
-      ) : (
-        <div className="grid gap-5">
-          {groupResultsByTask(response.results).map((group) => (
-            <section key={group.taskId ?? "no-task"}>
-              <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold">
-                {group.taskId == null ? (
-                  <span className="text-muted-foreground">No task</span>
-                ) : (
-                  <Link className="text-primary underline-offset-4 hover:underline" to={`/?parentTask=${encodeURIComponent(group.taskId)}`}>
-                    {group.taskTitle ?? "Untitled task"}
-                  </Link>
-                )}
-                <Badge variant="outline">{group.results.length}</Badge>
-              </h2>
-              <ol className="grid gap-3">
-                {group.results.map((result) => (
-                  <MemorySearchResultCard
-                    key={result.sessionId ?? result.taskId}
-                    query={query}
-                    result={result}
-                    showScore
-                  />
-                ))}
-              </ol>
-            </section>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function IndexStats({
-  elapsedMs,
-  response
-}: {
-  readonly elapsedMs: number;
-  readonly response: TaskMemorySearchResponse;
-}): React.JSX.Element {
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      <Badge variant="outline">{response.results.length} results · {elapsedMs} ms</Badge>
-      <Badge variant="outline">{response.mode}</Badge>
-      <Badge variant="outline">{response.indexedDocuments.toLocaleString()} documents indexed</Badge>
-      {response.pendingJobs > 0 ? <Badge variant="warning">{response.pendingJobs} jobs pending</Badge> : null}
-      {response.failedJobs > 0 ? <Badge variant="destructive">{response.failedJobs} jobs failed</Badge> : null}
-    </div>
-  );
-}
-
 function parseLimit(value: string | null): number {
   const parsed = Number(value);
-  return limits.some((option) => option === parsed) ? parsed : defaultLimit;
+  return limits.includes(parsed) ? parsed : SESSION_HISTORY_DEFAULT_RESULTS;
 }

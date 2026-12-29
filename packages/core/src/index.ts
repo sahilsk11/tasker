@@ -41,9 +41,17 @@ export type {
   SessionMessage
 } from "./session-messages/index.js";
 
+export {
+  SESSION_HISTORY_DEFAULT_RESULTS,
+  SESSION_HISTORY_MAX_MESSAGES,
+  SESSION_HISTORY_MAX_QUERY_LENGTH,
+  SESSION_HISTORY_MAX_RESULTS
+} from "./session-history/index.js";
 export type {
-  TaskMemorySearchIndexStatus,
-  TaskMemorySearchResponse,
-  TaskMemorySearchResult,
-  TaskMemorySearchSourceType
-} from "./task-memory-search/index.js";
+  SessionHistoryMatch,
+  SessionHistoryMessage,
+  SessionHistoryProvidersResponse,
+  SessionHistorySearchResponse,
+  SessionHistorySummary,
+  SessionHistoryTranscriptResponse
+} from "./session-history/index.js";

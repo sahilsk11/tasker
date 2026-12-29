@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import SqliteDatabase from "better-sqlite3";
+import { copyMigrationsBefore } from "./copy-migrations-before.js";
 import { migrate } from "./migrate.js";
-import { MEMORY_SEARCH_SEED, MEMORY_SEARCH_UPGRADE_STEPS } from "./standalone-memory-search-scenario.js";
 import {
   DUPLICATE_SCOPED_IDENTITY,
   LEGACY_SEED,
@@ -22,12 +22,16 @@ const migrationsDirectory = new URL("../../migrations", import.meta.url).pathnam
 const d1MigrationsDirectory = new URL("../../d1/migrations", import.meta.url).pathname;
 const SQLITE_MIGRATION = "000021_standalone_sessions.up.sql";
 const D1_MIGRATION = "0006_standalone_sessions.sql";
+/** Rollback scripts predate this, so downgrade coverage stops just before it. */
+const DROP_SEARCH_MIGRATION = "000024_drop_task_memory_search.up.sql";
 
 void test("SQLite downgrade refuses to discard standalone conversations", async () => {
   const dir = await mkdtemp(join(tmpdir(), "tasker-standalone-session-downgrade-"));
   const databasePath = join(dir, "tasker.sqlite");
   try {
-    migrate({ databasePath, migrationsDirectory });
+    const beforeDrop = join(dir, "migrations");
+    await copyMigrationsBefore(migrationsDirectory, beforeDrop, DROP_SEARCH_MIGRATION);
+    migrate({ databasePath, migrationsDirectory: beforeDrop });
     const sql = await readFile(join(migrationsDirectory, "000021_standalone_sessions.down.sql"), "utf8");
     const rollbackSearch = await readFile(join(migrationsDirectory, "000022_standalone_memory_search.down.sql"), "utf8");
     const database = new SqliteDatabase(databasePath);
@@ -115,7 +119,7 @@ void test("SQLite upgrade preserves linked sessions and guards standalone sessio
   }
 });
 
-void test("local D1 upgrades preserve linked sessions and index standalone history", { timeout: 180_000 }, async () => {
+void test("local D1 upgrades preserve sessions and drop the search index", { timeout: 180_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), "tasker-standalone-sessions-d1-"));
   const migrationsDir = join(dir, "migrations");
   const persistTo = join(dir, "state");
@@ -201,22 +205,27 @@ void test("local D1 upgrades preserve linked sessions and index standalone histo
         )
     );
 
-    execute(MEMORY_SEARCH_SEED);
-    const searchMigration = "0007_standalone_memory_search.sql";
-    await copyFile(join(d1MigrationsDirectory, searchMigration), join(migrationsDir, searchMigration));
+    // Seed rows while the index triggers exist, then apply everything after 0006.
+    execute([
+      "INSERT INTO tasks (id, title) VALUES ('keep-task', 'Kept task')",
+      "INSERT INTO sessions (id, task_id, provider) VALUES ('keep-session', 'keep-task', 't3')",
+      `INSERT INTO session_messages (id, session_id, external_id, ordinal, role, text, content_hash)
+       VALUES ('keep-message', 'keep-session', 'keep', 0, 'user', 'keep me', 'hash')`
+    ]);
+    for (const filename of await readdir(d1MigrationsDirectory)) {
+      if (filename > D1_MIGRATION) {
+        await copyFile(join(d1MigrationsDirectory, filename), join(migrationsDir, filename));
+      }
+    }
     wrangler("d1", "migrations", "apply", "tasker");
     wrangler("d1", "migrations", "apply", "tasker");
-    const searchStatements: string[] = [];
-    const searchQueryIndexes = MEMORY_SEARCH_UPGRADE_STEPS.map((step) => {
-      searchStatements.push(...(step.exec ?? []));
-      return searchStatements.push(step.query) - 1;
-    });
-    const searchResults = execute(searchStatements);
-    MEMORY_SEARCH_UPGRADE_STEPS.forEach((step, index) => {
-      const queryIndex = searchQueryIndexes[index];
-      assert.ok(queryIndex != null);
-      assert.deepEqual(searchResults[queryIndex]?.results, step.expect, step.name);
-    });
+    const after = execute([
+      "UPDATE session_messages SET text = 'still writable' WHERE id = 'keep-message'",
+      "SELECT text FROM session_messages WHERE id = 'keep-message'",
+      "SELECT name FROM sqlite_master WHERE name LIKE '%task_memory%' OR sql LIKE '%task_memory%'"
+    ]);
+    assert.deepEqual(after[1]?.results, [{ text: "still writable" }]);
+    assert.deepEqual(after[2]?.results, []);
   } finally {
     await rm(dir, { force: true, recursive: true });
   }

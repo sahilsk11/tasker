@@ -164,28 +164,13 @@ List stored messages ordered by `ordinal ASC, created_at ASC`.
 - Response (`200`): `{ "messages": [ { "id", "sessionId", "externalId", "ordinal", "role", "text", "contentHash", "occurredAt", "createdAt" } ], "nextAfter": 199 | null }`.
 - Errors: `404` for unknown session, `400` for invalid query params.
 
-### Persisted task memory search
-
-`GET /search?q=<query>&limit=<1..20>` searches task titles, session titles,
-and saved user/assistant messages. The hosted route is
-`GET /api/search?q=<query>&limit=<1..20>`. It returns grouped task/session
-results with a passage, source type, message role/ordinal when applicable, and
-session provenance. Artifacts are not indexed. `GET /search/status` (hosted:
-`/api/search/status`) reports indexed documents and pending indexing jobs.
-
-Conversations are indexed whether or not they belong to a task. Standalone
-results have `taskId`, `taskTitle`, and `parentTaskId` set to `null`; session
-identity, matching passages, and source links are still returned. Linking,
-unlinking, and renaming a conversation reindexes its context without copying
-its messages. The UI shows task navigation only when a task exists.
-
 ### Hosted history MCP
 
 The read-only MCP endpoint is `/mcp` on the configured MCP hostname. It exposes
 two tools:
 
 - `search_sessions({ query?, provider?, limit?, cursor? })` finds sessions by exact ID,
-  ID fragment, title, or indexed transcript text, optionally restricted to an exact
+  ID fragment, title, or transcript text, optionally restricted to an exact
   `provider` (for example `t3`, `codex`, or `grokbot`). `tools/list` includes live
   available providers in the `provider` description, and empty provider-filtered
   results include `availableProviders` so callers can recover without guessing.
@@ -202,28 +187,19 @@ two tools:
 25 messages. Search limits are 1–20 and history limits are 1–25. Cursors are
 opaque and should be passed back unchanged.
 
-SQLite migration 000022 / D1 migration 0007 queues titles and messages already
-saved in standalone sessions. Existing linked search documents and pending
-jobs are preserved. The regular bounded background worker drains the backfill;
-deploying does not synchronously rebuild the whole archive.
+### Web search
 
-Hosted Tasker searches persisted task, session, and conversation text with
-full-text keyword indexing. The response keeps the existing `semanticStatus`
-field for callers and reports `ready` or `indexing` while indexing proceeds.
+The web `/search` page and the home search box call the same code as the two MCP
+tools, so what you see is what an agent gets: same arguments, ordering,
+snippets, and page boundaries. Each view prints the matching tool call.
 
-Task/session/message writes and migration backfills enqueue durable indexing
-jobs. The Worker drains hosted jobs after writes and on its scheduled trigger.
-While indexing is pending, search reports that state and the web UI refreshes
-results. Search indexing and queries require no embedding model or vector
-service.
+| HTTP (hosted paths start with `/api`) | MCP tool |
+| --- | --- |
+| `GET /history/sessions?query=&provider=&limit=&cursor=` | `search_sessions` |
+| `GET /history/sessions/:sessionId?limit=&cursor=` | `read_session_history` |
 
-## Search evaluation
-
-The independent synthetic corpus and real-API evaluator are documented in
-[`scripts/search-evaluation/README.md`](scripts/search-evaluation/README.md).
-They use a disposable loopback integration-test harness and enforce ranking,
-no-match, and artifact-exclusion gates. This harness is not a supported local
-Tasker installation.
+`GET /history/providers` lists the providers for the filter. There is no search
+index: search reads saved sessions and messages directly.
 
 ## Layout
 

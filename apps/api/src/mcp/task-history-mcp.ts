@@ -16,7 +16,7 @@ const CURSOR_VERSION = 1;
 export const TASK_HISTORY_MCP_INSTRUCTIONS = [
   "Read-only memory of past T3 and agent conversations stored in Tasker.",
   "Use these tools whenever the user refers to prior threads, past decisions, recent work across repos, or what was shipped or discussed earlier.",
-  "Use search_sessions to find a session by identifier, title, or transcript text, or omit query to browse recent activity.",
+  "Use search_sessions to find a session by identifier, title, or transcript text (optionally filtered by provider), or omit query to browse recent activity.",
   "Use read_session_history with the returned internal sessionId to read the transcript oldest-first. Continue with its opaque cursor until nextCursor is null."
 ].join(" ");
 
@@ -27,12 +27,17 @@ export type TaskHistoryMcpOptions = {
   readonly verifyAccessAssertion?: AccessAssertionVerifier;
 };
 
-type BrowseCursor = { readonly v: 1; readonly kind: "browse"; readonly before: string; readonly sessionId: string };
+type BrowseCursor = { readonly v: 1; readonly kind: "browse"; readonly before: string; readonly sessionId: string; readonly provider?: string };
 type SearchCursor = { readonly v: 1; readonly kind: "search"; readonly queryKey: string; readonly after: HistorySessionSearchAfter };
 type ReadCursor = { readonly v: 1; readonly kind: "read"; readonly sessionId: string; readonly afterOrdinal: number; readonly offset: number; readonly maxOrdinal: number | null };
 type Cursor = BrowseCursor | SearchCursor | ReadCursor;
 const resultLimit = z.number().int().min(1).max(MAX_TOOL_RESULTS).default(DEFAULT_TOOL_RESULTS);
-const searchInput = { query: z.string().min(1).max(240).optional(), limit: resultLimit, cursor: z.string().min(1).max(512).optional() };
+const searchInput = {
+  query: z.string().min(1).max(240).optional(),
+  provider: z.string().trim().min(1).max(64).describe("Optional exact provider filter (for example 't3', 'codex', or 'grokbot')").optional(),
+  limit: resultLimit,
+  cursor: z.string().min(1).max(512).optional()
+};
 const readInput = { sessionId: z.string().min(1), limit: z.number().int().min(1).max(MAX_HISTORY_MESSAGES).default(MAX_HISTORY_MESSAGES), cursor: z.string().min(1).max(512).optional() };
 const readAnnotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
@@ -59,18 +64,22 @@ function makeServer(options: TaskHistoryMcpOptions): McpServer {
   const server = new McpServer({ name: "tasker-history", version: MCP_SERVER_VERSION }, { instructions: TASK_HISTORY_MCP_INSTRUCTIONS });
   server.registerTool("search_sessions", {
     title: "Search Tasker sessions",
-    description: "Find sessions by identifier, title, or transcript text. Omit query to browse recent sessions. Search relevance can change between pages as history is updated.",
+    description: "Find sessions by identifier, title, or transcript text, optionally filtered by provider. Omit query to browse recent sessions. Search relevance can change between pages as history is updated.",
     inputSchema: searchInput,
     annotations: readAnnotations
-  }, async ({ query, limit, cursor }) => {
+  }, async ({ query, provider, limit, cursor }) => {
     const decoded = cursor === undefined ? null : decodeCursor(cursor);
     if (cursor !== undefined && decoded === null) { return toolError("Invalid cursor"); }
-    const queryKey = query === undefined ? null : hashQuery(queryTerms(query));
-    if (decoded != null && query === undefined && decoded.kind !== "browse") { return toolError("Cursor does not belong to session browsing"); }
+    const queryKey = query === undefined ? null : hashQuery(queryTerms(query), provider);
+    if (decoded != null && query === undefined && (decoded.kind !== "browse" || (decoded.provider ?? null) !== (provider ?? null))) { return toolError("Cursor does not belong to this session browsing query"); }
     if (decoded != null && query !== undefined && (decoded.kind !== "search" || decoded.queryKey !== queryKey)) { return toolError("Cursor does not belong to this search query"); }
     if (query === undefined) {
       const position = decoded?.kind === "browse" ? decoded : null;
-      const page = await options.transcripts.listRecentSessions({ limit: limit + 1, ...(position === null ? {} : { before: position.before, beforeId: position.sessionId }) });
+      const page = await options.transcripts.listRecentSessions({
+        limit: limit + 1,
+        ...(provider === undefined ? {} : { provider }),
+        ...(position === null ? {} : { before: position.before, beforeId: position.sessionId })
+      });
       const sessions = page.sessions.slice(0, limit).map((session) => ({
         sessionId: session.id, title: session.displayTitle, provider: session.provider, providerId: session.providerId,
         providerScope: session.providerScope, machineName: session.machineName, sourceUrl: safeSessionUrl(session.sourceUrl),
@@ -78,11 +87,15 @@ function makeServer(options: TaskHistoryMcpOptions): McpServer {
       }));
       const last = page.sessions.slice(0, limit).at(-1);
       const hasMore = page.sessions.length > limit || page.nextBefore !== null;
-      return textResult({ nextCursor: hasMore && last ? encodeCursor({ v: CURSOR_VERSION, kind: "browse", before: last.lastActivityAt.toISOString(), sessionId: last.id } satisfies BrowseCursor) : null, sessions });
+      return textResult({ nextCursor: hasMore && last ? encodeCursor({ v: CURSOR_VERSION, kind: "browse", before: last.lastActivityAt.toISOString(), sessionId: last.id, ...(provider === undefined ? {} : { provider }) } satisfies BrowseCursor) : null, sessions });
     }
 
     const position = decoded?.kind === "search" ? decoded.after : undefined;
-    const page = await options.transcripts.searchHistorySessions(queryTerms(query), { limit, ...(position === undefined ? {} : { after: position }) });
+    const page = await options.transcripts.searchHistorySessions(queryTerms(query), {
+      limit,
+      ...(provider === undefined ? {} : { provider }),
+      ...(position === undefined ? {} : { after: position })
+    });
     const sessions = page.results.map((result) => ({
       sessionId: result.id, title: result.displayTitle, provider: result.provider, providerId: result.providerId,
       providerScope: result.providerScope, machineName: result.machineName, sourceUrl: safeSessionUrl(result.sourceUrl),
@@ -163,14 +176,17 @@ function queryTerms(query: string): string[] {
   try { terms.add(decodeURIComponent(query)); } catch { /* malformed escapes remain searchable as literal text */ }
   return [...terms].map((term) => term.trim()).filter(Boolean);
 }
-function hashQuery(terms: readonly string[]): string { return createHash("sha256").update(JSON.stringify(terms)).digest("hex"); }
+function hashQuery(terms: readonly string[], provider?: string): string {
+  const payload = provider === undefined ? terms : { provider, terms };
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+}
 function matchRank(kind: string): number { return kind === "exact_id" ? 0 : kind === "id_fragment" ? 1 : kind === "title" ? 2 : 3; }
 function encodeCursor(cursor: Cursor): string { return Buffer.from(JSON.stringify(cursor)).toString("base64url"); }
 function decodeCursor(encoded: string): Cursor | null {
   try {
     const value: unknown = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
     if (typeof value !== "object" || value === null || !("v" in value) || value.v !== CURSOR_VERSION || !("kind" in value)) { return null; }
-    if (value.kind === "browse" && "before" in value && typeof value.before === "string" && !Number.isNaN(Date.parse(value.before)) && "sessionId" in value && typeof value.sessionId === "string") { return value as BrowseCursor; }
+    if (value.kind === "browse" && "before" in value && typeof value.before === "string" && !Number.isNaN(Date.parse(value.before)) && "sessionId" in value && typeof value.sessionId === "string" && (!("provider" in value) || value.provider === undefined || (typeof value.provider === "string" && value.provider.length > 0))) { return value as BrowseCursor; }
     if (value.kind === "search" && "queryKey" in value && typeof value.queryKey === "string" && "after" in value && isSearchAfter(value.after)) { return value as SearchCursor; }
     if (value.kind === "read" && "sessionId" in value && typeof value.sessionId === "string" && "afterOrdinal" in value && typeof value.afterOrdinal === "number" && Number.isSafeInteger(value.afterOrdinal) && value.afterOrdinal >= -1 && "offset" in value && typeof value.offset === "number" && Number.isSafeInteger(value.offset) && value.offset >= 0 && "maxOrdinal" in value && (value.maxOrdinal === null || (typeof value.maxOrdinal === "number" && Number.isSafeInteger(value.maxOrdinal) && value.maxOrdinal >= 0))) { return value as ReadCursor; }
     return null;

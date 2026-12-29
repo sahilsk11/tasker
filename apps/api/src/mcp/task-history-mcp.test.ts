@@ -93,4 +93,28 @@ void test("MCP authentication, origin, and query validation fail closed", async 
   assert.equal((await send("initialize", {}, options(), await assertion(), { Origin: "https://evil.test" })).status, 403);
   const invalid = await body(await send("tools/call", { name: "search_sessions", arguments: { query: "" } }));
   assert.equal(invalid.result.isError, true);
+  const blankProvider = await body(await send("tools/call", { name: "search_sessions", arguments: { provider: "   " } }));
+  assert.equal(blankProvider.result.isError, true);
+});
+
+void test("search_sessions trims provider filter and forwards it to browse and search", async () => {
+  const seenBrowse: Array<string | undefined> = [];
+  const seenSearch: Array<string | undefined> = [];
+  const opts = options({
+    transcripts: {
+      listRecentSessions: (request) => {
+        seenBrowse.push(request?.provider);
+        return Promise.resolve({ nextBefore: null, sessions: [sampleRecentSession] });
+      },
+      readTranscript: () => Promise.resolve(sampleSlice),
+      searchHistorySessions: (_terms, request) => {
+        seenSearch.push(request.provider);
+        return Promise.resolve({ results: [{ ...sampleRecentSession, match: { kind: "exact_id" } }], hasMore: false });
+      }
+    }
+  });
+  await body(await send("tools/call", { name: "search_sessions", arguments: { provider: "  t3  " } }, opts));
+  await body(await send("tools/call", { name: "search_sessions", arguments: { query: "thread-1", provider: "  codex  " } }, opts));
+  assert.deepEqual(seenBrowse, ["t3"]);
+  assert.deepEqual(seenSearch, ["codex"]);
 });

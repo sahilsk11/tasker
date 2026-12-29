@@ -7,8 +7,8 @@ import type {
   ListRecentTaskSessionsOptions,
   RecentTaskSession,
   RecentTaskSessionsPage,
-  HistorySessionSearchAfter,
   HistorySessionSearchPage,
+  SearchHistorySessionsOptions,
   SessionContext,
   SessionProvider,
   TaskSession
@@ -58,7 +58,7 @@ export type TaskSessionRepository = {
   readonly updateContextById: (sessionId: string, input: SessionContext) => Promise<TaskSession | null>;
   readonly listByTaskId: (taskId: TaskId) => Promise<readonly TaskSession[]>;
   readonly listRecent: (options?: ListRecentTaskSessionsOptions) => Promise<RecentTaskSessionsPage>;
-  readonly searchHistory: (terms: readonly string[], options: { limit: number; after?: HistorySessionSearchAfter }) => Promise<HistorySessionSearchPage>;
+  readonly searchHistory: (terms: readonly string[], options: SearchHistorySessionsOptions) => Promise<HistorySessionSearchPage>;
 };
 
 export class SqliteTaskSessionRepository implements TaskSessionRepository {
@@ -285,6 +285,9 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
     if (options.taskId !== undefined) {
       predicates.push(sql`s.task_id = ${options.taskId}`);
     }
+    if (options.provider !== undefined) {
+      predicates.push(sql`s.provider = ${options.provider}`);
+    }
     if (options.since !== undefined) {
       predicates.push(sql`COALESCE(m.last_message_at, s.created_at) >= ${options.since}`);
     }
@@ -338,7 +341,7 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
 
   public async searchHistory(
     terms: readonly string[],
-    options: { limit: number; after?: HistorySessionSearchAfter }
+    options: SearchHistorySessionsOptions
   ): Promise<HistorySessionSearchPage> {
     const normalized = [...new Set(terms.map((term) => term.toLocaleLowerCase()).filter(Boolean))];
     if (normalized.length === 0) { return { results: [], hasMore: false }; }
@@ -367,6 +370,9 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
         OR (length(searched_message.text) >= 12 AND instr(q.term, lower(searched_message.text)) > 0))))`;
     const rank = sql<number>`CASE WHEN ${exactId} THEN 0 WHEN ${idFragment} THEN 1 WHEN ${titleMatch} THEN 2 ELSE 3 END`;
     const predicates = [sql<boolean>`s.claimed_at IS NOT NULL`, sql<boolean>`(${exactId} OR ${idFragment} OR ${titleMatch} OR ${messageExists})`];
+    if (options.provider !== undefined) {
+      predicates.push(sql<boolean>`s.provider = ${options.provider}`);
+    }
     if (options.after !== undefined) {
       const after = options.after;
       predicates.push(sql<boolean>`(

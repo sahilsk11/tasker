@@ -28,7 +28,6 @@ export function TaskToolbar({
   readonly query: string;
 }): React.JSX.Element {
   const activeFilterCount = filter === "all" ? 0 : 1;
-  const isSearching = query.trim().length > 0;
 
   return (
     <section className="mx-auto flex w-full max-w-[76rem] flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -38,7 +37,7 @@ export function TaskToolbar({
           aria-label="Search tasks and saved conversations"
           className="h-10 pl-9 pr-10"
           onChange={(event) => onQueryChange(event.target.value)}
-          placeholder="Search tasks, sessions, and messages..."
+          placeholder="Search tasks and conversations..."
           value={query}
         />
         {query.length === 0 ? null : (
@@ -55,28 +54,26 @@ export function TaskToolbar({
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
-        {isSearching ? null : (
-          <Popover open={isFilterOpen} onOpenChange={onFilterOpenChange}>
-            <PopoverTrigger asChild>
-              <Button variant="outline" className="shrink-0">
-                <SlidersHorizontal className="size-4" />
-                Filters
-                {activeFilterCount > 0 ? (
-                  <Badge variant="secondary" className="ml-1 px-1.5 py-0.5">
-                    {activeFilterCount}
-                  </Badge>
-                ) : null}
-                <ChevronDown className="size-4 text-muted-foreground" />
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-80 p-0">
-              <FilterContent
-                filter={filter}
-                onFilterChange={onFilterChange}
-              />
-            </PopoverContent>
-          </Popover>
-        )}
+        <Popover open={isFilterOpen} onOpenChange={onFilterOpenChange}>
+          <PopoverTrigger asChild>
+            <Button variant="outline" className="shrink-0">
+              <SlidersHorizontal className="size-4" />
+              Filters
+              {activeFilterCount > 0 ? (
+                <Badge variant="secondary" className="ml-1 px-1.5 py-0.5">
+                  {activeFilterCount}
+                </Badge>
+              ) : null}
+              <ChevronDown className="size-4 text-muted-foreground" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-80 p-0">
+            <FilterContent
+              filter={filter}
+              onFilterChange={onFilterChange}
+            />
+          </PopoverContent>
+        </Popover>
       </div>
     </section>
   );

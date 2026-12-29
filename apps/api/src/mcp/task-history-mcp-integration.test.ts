@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
+import { createApp } from "../app.js";
 import { createTaskerRuntime } from "../runtime.js";
 import { createAccessAssertionVerifier, TASKER_ACCESS_ISSUER } from "./access.js";
 import { handleTaskHistoryMcp } from "./task-history-mcp.js";
@@ -22,7 +23,6 @@ void test("the two MCP tools search and read real SQLite session history", async
       { externalId: "one", ordinal: 0, role: "user", text: "We discussed deploymarker rollout" },
       { externalId: "two", ordinal: 1, role: "assistant", text: "The rollout completed safely" }
     ] });
-    for (let i = 0; i < 10; i += 1) {if (await runtime.services.memorySearch.processPendingJobs(20) === 0) {break;}}
     const ambiguousA = await runtime.repositories.session.create({ provider: "t3", providerId: "ambiguous-history-id", providerScope: "scope-a" });
     const ambiguousB = await runtime.repositories.session.create({ provider: "codex", providerId: "ambiguous-history-id", providerScope: "scope-b" });
     const scopedOnly = await runtime.repositories.session.create({ provider: "t3", providerId: "different-provider-id", providerScope: "scope-only-history-marker" });
@@ -159,6 +159,22 @@ void test("the two MCP tools search and read real SQLite session history", async
     assert.ok(nextMessages);
     assert.deepEqual(nextMessages.map((m) => m.ordinal), [1]);
     assert.equal(next.nextCursor, null);
+
+    // The web search page reads these routes, so they must answer exactly as the tools do.
+    const server = await createApp({ databasePath: join(directory, "tasker.sqlite") });
+    try {
+      const http = async (path: string) => (await server.inject(path)).json<unknown>();
+      assert.deepEqual(await http("/history/sessions?query=deploymarker"), await call("search_sessions", { query: "deploymarker" }));
+      assert.deepEqual(await http("/history/sessions?limit=2&provider=t3"), await call("search_sessions", { limit: 2, provider: "t3" }));
+      assert.deepEqual(await http(`/history/sessions?limit=1&query=ambiguous-history-id&cursor=${tiedFirst.nextCursor}`), tiedSecond);
+      assert.deepEqual(await http(`/history/sessions/${session.id}?limit=1`), await call("read_session_history", { sessionId: session.id, limit: 1 }));
+      assert.deepEqual(await http("/history/providers"), { providers: ["codex", "t3"] });
+      assert.equal((await server.inject("/history/sessions?limit=999")).statusCode, 400);
+      assert.equal((await server.inject("/history/sessions?cursor=nonsense")).statusCode, 400);
+      assert.equal((await server.inject("/history/sessions/missing")).statusCode, 404);
+    } finally {
+      await server.close();
+    }
   } finally {
     await runtime.close();
     await rm(directory, { force: true, recursive: true });

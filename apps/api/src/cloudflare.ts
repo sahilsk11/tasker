@@ -14,7 +14,7 @@ import {
   parseListSessionMessagesQuery,
   parsePushSessionMessagesInput
 } from "./command/task-session-message.command.js";
-import { parseTaskMemorySearchQuery } from "./command/task-memory-search.command.js";
+import { parseReadSessionHistoryQuery, parseSearchSessionsQuery } from "./command/session-history.command.js";
 import {
   parseClaimSessionInput,
   parseCreateSessionInput,
@@ -29,9 +29,6 @@ import { parseTaskActionCatalog } from "./task-actions/catalog.js";
 import { SqliteTaskArtifactRepository } from "./repository/task-artifact.repository.js";
 import { SqliteTaskPullRequestRepository } from "./repository/task-pull-request.repository.js";
 import { SqliteTaskSessionMessageRepository } from "./repository/task-session-message.repository.js";
-import {
-  D1TaskMemorySearchRepository
-} from "./repository/d1-task-memory-search.repository.js";
 import { SqliteTaskSessionRepository } from "./repository/task-session.repository.js";
 import { SqliteTaskTicketRepository } from "./repository/task-ticket.repository.js";
 import { SqliteTaskRepository } from "./repository/task.repository.js";
@@ -44,7 +41,7 @@ import {
 } from "./service/errors.js";
 import { TaskSessionProviderRegistry } from "./service/session-provider.js";
 import { TaskSessionMessageService } from "./service/task-session-message.service.js";
-import { TaskMemorySearchService } from "./service/task-memory-search.js";
+import { readSessionHistory, searchSessions } from "./service/session-history.js";
 import { TaskService } from "./service/task.service.js";
 
 type Bindings = {
@@ -58,11 +55,8 @@ type Bindings = {
 
 type Variables = {
   readonly sessionMessages: TaskSessionMessageService;
-  readonly memorySearch: TaskMemorySearchService;
   readonly tasks: TaskService;
 };
-
-type WorkerExecutionContext = NonNullable<Parameters<typeof app.fetch>[2]>;
 
 const actionCatalog = parseTaskActionCatalog(taskActions);
 
@@ -75,9 +69,7 @@ function createCloudServices(
   const sessionMessagesRepo = new SqliteTaskSessionMessageRepository(db, {
     d1: binding
   });
-  const searchRepository = new D1TaskMemorySearchRepository(binding);
   return {
-    memorySearch: new TaskMemorySearchService(searchRepository),
     sessionMessages: new TaskSessionMessageService(sessions, sessionMessagesRepo),
     tasks: new TaskService(
       new SqliteTaskRepository(db),
@@ -105,17 +97,6 @@ async function readJson(request: { json: () => Promise<unknown> }): Promise<unkn
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 const api = app.basePath("/api");
-
-function getOptionalExecutionContext(
-  context: { readonly executionCtx: WorkerExecutionContext }
-): WorkerExecutionContext | undefined {
-  try {
-    return context.executionCtx;
-  } catch {
-    // Hono throws when the app is called without a Worker execution context.
-    return undefined;
-  }
-}
 
 // The MCP hostname has its own Access application, so it may reach only /mcp.
 // The REST API and its Access policy live on the main hostname.
@@ -150,17 +131,7 @@ api.use("*", async (c, next) => {
   );
   c.set("tasks", services.tasks);
   c.set("sessionMessages", services.sessionMessages);
-  c.set("memorySearch", services.memorySearch);
-  await next();
-  if (
-    c.res.status < 400 &&
-    ["POST", "PATCH", "PUT", "DELETE"].includes(c.req.method)
-  ) {
-    getOptionalExecutionContext(c)?.waitUntil(
-      services.memorySearch.processPendingJobs(4)
-    );
-  }
-  return c.res;
+  return next();
 });
 
 app.onError((error, c) => {
@@ -194,18 +165,17 @@ api.get("/health", async (c) => {
   await c.env.DB.prepare("SELECT id FROM tasks LIMIT 1").first();
   return c.json({ ok: true });
 });
-api.get("/search", async (c) =>
-  c.json(
-    await c.var.memorySearch.search(
-      parseTaskMemorySearchQuery({
-        q: c.req.query("q"),
-        limit: c.req.query("limit")
-      })
-    )
-  )
+api.get("/history/providers", async (c) =>
+  c.json({ providers: await c.var.sessionMessages.listSessionProviders() })
 );
-api.get("/search/status", async (c) =>
-  c.json(await c.var.memorySearch.getIndexStatus())
+api.get("/history/sessions", async (c) =>
+  c.json(await searchSessions(c.var.sessionMessages, parseSearchSessionsQuery(c.req.query())))
+);
+api.get("/history/sessions/:sessionId", async (c) =>
+  c.json(await readSessionHistory(
+    c.var.sessionMessages,
+    parseReadSessionHistoryQuery(c.req.param("sessionId"), c.req.query())
+  ))
 );
 api.get("/tasks", async (c) => c.json({
   tasks: await c.var.tasks.listTasks({ parentTaskId: c.req.query("parentTaskId") ?? null })
@@ -307,22 +277,4 @@ app.all("/api/*", (c) => c.json({ error: "Endpoint unavailable in hosted Tasker"
 
 app.notFound((c) => c.env.ASSETS.fetch(c.req.raw));
 
-/** Jobs indexed per minute-cron tick; large enough to clear a bulk transcript backfill in minutes. */
-const SCHEDULED_INDEX_BATCH_SIZE = 48;
-
-const worker = {
-  fetch: (request: Request, env: Bindings, context?: WorkerExecutionContext) =>
-    app.fetch(request, env, context),
-  scheduled: (
-    _controller: unknown,
-    env: Bindings,
-    context: WorkerExecutionContext
-  ) => {
-    const search = new TaskMemorySearchService(
-      new D1TaskMemorySearchRepository(env.DB)
-    );
-    context.waitUntil(search.processPendingJobs(SCHEDULED_INDEX_BATCH_SIZE));
-  }
-};
-
-export default worker;
+export default app;

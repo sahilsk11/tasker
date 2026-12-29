@@ -63,17 +63,7 @@ export const LEGACY_SEED: readonly string[] = [
    VALUES ('a-attributed', 't1', 'plan', '/plan.md', 'plan', 's-linked')`,
   `INSERT INTO task_artifacts (id, task_id, label, uri, dedupe_key, archived_at)
    VALUES ('a-plain', 't1', 'other', '/other.md', 'other', '2026-01-03T00:00:00.000Z')`,
-  `INSERT INTO task_memory_search_documents (
-     vector_id, task_id, session_id, message_id, source_type, role, ordinal, title, body
-   ) VALUES ('doc-message', 't1', 's-linked', 'm-2', 'message', 'assistant', 1,
-     'Linked task', 'quokka answer')`,
-  // Indexed state before the upgrade. The migration must leave search state
-  // alone, so start from an empty queue and assert it is still empty after.
-  `DELETE FROM task_memory_search_jobs`
 ];
-
-const JOBS = `SELECT job_key, task_id FROM task_memory_search_jobs ORDER BY job_key`;
-const CLEAR_JOBS = `DELETE FROM task_memory_search_jobs`;
 
 function insertSession(id: string, taskId: string | null, extra = ""): string {
   return `INSERT INTO sessions (id, task_id, provider, provider_id, display_title${extra === "" ? "" : ", provider_scope"})
@@ -172,95 +162,25 @@ export const UPGRADE_STEPS: readonly ScenarioStep[] = [
     ]
   },
   {
-    name: "search documents and FTS survive without a reindex",
-    query: `SELECT d.vector_id FROM task_memory_search_fts AS f
-      JOIN task_memory_search_documents AS d ON d.rowid = f.rowid
-      WHERE task_memory_search_fts MATCH 'quokka'`,
-    expect: [{ vector_id: "doc-message" }]
-  },
-  {
-    name: "the upgrade enqueues no search jobs",
-    query: JOBS,
-    expect: []
-  },
-  {
-    name: "linked session and message inserts enqueue task-linked jobs",
-    exec: [insertSession("s-new", "t2"), insertMessage("m-new", "s-new", 0)],
-    query: JOBS,
-    expect: [
-      { job_key: "message:m-new", task_id: "t2" },
-      { job_key: "session:s-new", task_id: "t2" }
-    ]
-  },
-  {
-    name: "standalone insert, title update, append, update, and delete enqueue nothing",
+    name: "standalone sessions accept appends, updates, and linking",
     exec: [
-      CLEAR_JOBS,
+      insertSession("s-new", "t2"),
+      insertMessage("m-new", "s-new", 0),
       insertSession("s-solo", null, "env-a"),
       insertMessage("m-solo-1", "s-solo", 0),
       `UPDATE sessions SET display_title = 'Renamed solo' WHERE id = 's-solo'`,
       `UPDATE session_messages SET text = 'edited' WHERE id = 'm-solo-1'`,
-      insertMessage("m-solo-2", "s-solo", 1),
-      `DELETE FROM session_messages WHERE id = 'm-solo-2'`
+      `UPDATE sessions SET task_id = 't2' WHERE id = 's-solo'`,
+      `UPDATE sessions SET task_id = NULL WHERE id = 's-solo'`
     ],
-    query: JOBS,
-    expect: []
+    query: `SELECT text FROM session_messages WHERE session_id = 's-solo'`,
+    expect: [{ text: "edited" }]
   },
   {
-    name: "linking a standalone session indexes its existing title and messages",
-    exec: [`UPDATE sessions SET task_id = 't2' WHERE id = 's-solo'`],
-    query: JOBS,
-    expect: [
-      { job_key: "message:m-solo-1", task_id: "t2" },
-      { job_key: "session:s-solo", task_id: "t2" }
-    ]
-  },
-  {
-    name: "unlinking enqueues cleanup under the previous task, never NULL",
-    exec: [CLEAR_JOBS, `UPDATE sessions SET task_id = NULL WHERE id = 's-solo'`],
-    query: JOBS,
-    expect: [
-      { job_key: "message:m-solo-1", task_id: "t2" },
-      { job_key: "session:s-solo", task_id: "t2" }
-    ]
-  },
-  {
-    name: "moving a message into a standalone session cleans up under its old task",
-    exec: [
-      CLEAR_JOBS,
-      `UPDATE session_messages SET session_id = 's-solo', ordinal = 5 WHERE id = 'm-3'`
-    ],
-    query: JOBS,
-    expect: [{ job_key: "message:m-3", task_id: "t1" }]
-  },
-  {
-    name: "moving it back re-indexes it under the linked task",
-    exec: [
-      CLEAR_JOBS,
-      `UPDATE session_messages SET session_id = 's-dup-a', ordinal = 0 WHERE id = 'm-3'`
-    ],
-    query: JOBS,
-    expect: [{ job_key: "message:m-3", task_id: "t1" }]
-  },
-  {
-    name: "deleting a standalone session with messages enqueues nothing",
-    exec: [CLEAR_JOBS, `DELETE FROM sessions WHERE id = 's-solo'`],
-    query: `SELECT
-      (SELECT count(*) FROM task_memory_search_jobs) AS jobs,
-      (SELECT count(*) FROM session_messages WHERE session_id = 's-solo') AS messages`,
-    expect: [{ jobs: 0, messages: 0 }]
-  },
-  {
-    name: "deleting a linked session cleans up its search rows and clears attribution",
-    exec: [CLEAR_JOBS, `DELETE FROM sessions WHERE id = 's-linked'`],
-    // Cascaded message deletes run after the session row is gone, so they
-    // carry '' exactly as before the rename. None is ever NULL.
-    query: JOBS,
-    expect: [
-      { job_key: "message:m-1", task_id: "" },
-      { job_key: "message:m-2", task_id: "" },
-      { job_key: "session:s-linked", task_id: "t1" }
-    ]
+    name: "deleting sessions cascades their messages",
+    exec: [`DELETE FROM sessions WHERE id = 's-solo'`, `DELETE FROM sessions WHERE id = 's-linked'`],
+    query: `SELECT count(*) AS messages FROM session_messages WHERE session_id IN ('s-solo', 's-linked')`,
+    expect: [{ messages: 0 }]
   },
   {
     name: "attribution falls back to NULL",

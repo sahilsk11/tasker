@@ -1,12 +1,12 @@
-import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import SqliteDatabase, { type Database as BetterSqliteDatabase } from "better-sqlite3";
+import { copyMigrationsBefore } from "./copy-migrations-before.js";
 import { migrate } from "./migrate.js";
-import { SqliteTaskMemorySearchRepository } from "../repository/sqlite-task-memory-search.repository.js";
 
 const migrationsDirectory = new URL("../../migrations", import.meta.url).pathname;
 
@@ -123,7 +123,8 @@ void test("migrations upgrade legacy sessions and remain idempotent", async () =
         "000020_task_memory_search",
         "000021_standalone_sessions",
         "000022_standalone_memory_search",
-        "000023_session_project_context"
+        "000023_session_project_context",
+        "000024_drop_task_memory_search"
       ]);
 
       const sessionColumns = database
@@ -194,87 +195,42 @@ void test("migrations upgrade legacy sessions and remain idempotent", async () =
   }
 });
 
-void test("memory search migration backfills sources and title dependency jobs", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "tasker-migrate-memory-backfill-"));
-  const oldMigrationsDirectory = join(dir, "migrations");
+void test("dropping the search index keeps history and leaves it writable", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tasker-migrate-drop-search-"));
+  const previousDirectory = join(dir, "previous");
   const databasePath = join(dir, "tasker.sqlite");
 
   try {
-    await mkdir(oldMigrationsDirectory);
-    for (const filename of await readdir(migrationsDirectory)) {
-      if (filename.endsWith(".up.sql") && filename < "000020_task_memory_search.up.sql") {
-        await copyFile(
-          join(migrationsDirectory, filename),
-          join(oldMigrationsDirectory, filename)
-        );
-      }
-    }
-
-    migrate({ databasePath, migrationsDirectory: oldMigrationsDirectory });
-    const legacyDatabase = new SqliteDatabase(databasePath);
+    await copyMigrationsBefore(migrationsDirectory, previousDirectory, "000024_drop_task_memory_search.up.sql");
+    migrate({ databasePath, migrationsDirectory: previousDirectory });
+    const seeded = new SqliteDatabase(databasePath);
     try {
-      legacyDatabase.pragma("foreign_keys = ON");
-      legacyDatabase
-        .prepare("INSERT INTO tasks (id, title) VALUES (?, ?)")
-        .run("task-backfill", "Legacy title");
-      legacyDatabase
-        .prepare(
-          "INSERT INTO task_sessions (id, task_id, provider, display_title) VALUES (?, ?, ?, ?)"
-        )
-        .run("session-backfill", "task-backfill", "codex", "Legacy session title");
-      legacyDatabase
-        .prepare(
-          `
-            INSERT INTO task_session_messages (
-              id, session_id, external_id, ordinal, role, text, content_hash
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-          `
-        )
-        .run(
-          "message-backfill",
-          "session-backfill",
-          "external-backfill",
-          0,
-          "user",
-          "Legacy message body",
-          "legacy-hash"
-        );
+      seeded.exec(`
+        INSERT INTO tasks (id, title) VALUES ('task', 'Kept task');
+        INSERT INTO sessions (id, task_id, provider) VALUES ('session', 'task', 't3');
+        INSERT INTO session_messages (id, session_id, external_id, ordinal, role, text, content_hash)
+        VALUES ('message', 'session', 'external', 0, 'user', 'Kept message', 'hash');
+      `);
     } finally {
-      legacyDatabase.close();
+      seeded.close();
     }
 
-    await copyFile(
-      join(migrationsDirectory, "000020_task_memory_search.up.sql"),
-      join(oldMigrationsDirectory, "000020_task_memory_search.up.sql")
-    );
-    migrate({ databasePath, migrationsDirectory: oldMigrationsDirectory });
+    migrate({ databasePath, migrationsDirectory });
 
     const database = new SqliteDatabase(databasePath);
     try {
-      assert.deepEqual(readMemoryJobs(database), [
-        { entity_id: "message-backfill", entity_type: "message", task_id: "task-backfill" },
-        { entity_id: "session-backfill", entity_type: "session", task_id: "task-backfill" },
-        { entity_id: "task-backfill", entity_type: "task", task_id: "task-backfill" }
-      ]);
-
-      database.prepare("DELETE FROM task_memory_search_jobs").run();
-      database
-        .prepare("UPDATE tasks SET title = ? WHERE id = ?")
-        .run("Updated task title", "task-backfill");
-      assert.deepEqual(readMemoryJobs(database), [
-        { entity_id: "message-backfill", entity_type: "message", task_id: "task-backfill" },
-        { entity_id: "session-backfill", entity_type: "session", task_id: "task-backfill" },
-        { entity_id: "task-backfill", entity_type: "task", task_id: "task-backfill" }
-      ]);
-
-      database.prepare("DELETE FROM task_memory_search_jobs").run();
-      database
-        .prepare("UPDATE task_sessions SET display_title = ? WHERE id = ?")
-        .run("Updated session title", "session-backfill");
-      assert.deepEqual(readMemoryJobs(database), [
-        { entity_id: "message-backfill", entity_type: "message", task_id: "task-backfill" },
-        { entity_id: "session-backfill", entity_type: "session", task_id: "task-backfill" }
-      ]);
+      database.pragma("foreign_keys = ON");
+      assert.deepEqual(
+        database.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%task_memory%' OR sql LIKE '%task_memory%'").all(),
+        []
+      );
+      assert.deepEqual(database.prepare("SELECT text FROM session_messages").all(), [{ text: "Kept message" }]);
+      database.exec(`
+        UPDATE session_messages SET text = 'edited';
+        UPDATE sessions SET task_id = NULL;
+        DELETE FROM sessions;
+        DELETE FROM tasks;
+      `);
     } finally {
       database.close();
     }
@@ -616,7 +572,10 @@ void test("task session messages migration enforces constraints, cascade delete,
   const d1MigrationsDirectory = new URL("../../d1/migrations", import.meta.url).pathname;
 
   try {
-    migrate({ databasePath, migrationsDirectory });
+    // The rollback scripts below predate the search index removal.
+    const beforeDrop = join(dir, "migrations");
+    await copyMigrationsBefore(migrationsDirectory, beforeDrop, "000024_drop_task_memory_search.up.sql");
+    migrate({ databasePath, migrationsDirectory: beforeDrop });
 
     const database = new SqliteDatabase(databasePath);
     database.pragma("foreign_keys = ON");
@@ -791,75 +750,11 @@ void test("task session messages migration enforces constraints, cascade delete,
   }
 });
 
-void test("SQLite memory search writes lexical documents without vector indexing", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "tasker-migrate-memory-search-"));
-  const databasePath = join(dir, "tasker.sqlite");
-
-  try {
-    migrate({ databasePath, migrationsDirectory });
-    const database = new SqliteDatabase(databasePath);
-    database.pragma("foreign_keys = ON");
-    database
-      .prepare("INSERT INTO tasks (id, title) VALUES (?, ?)")
-      .run("task-1", "Latency troubleshooting");
-    database.close();
-
-    const repository = new SqliteTaskMemorySearchRepository(databasePath);
-    try {
-      const [job] = repository.claimJobs(1);
-      assert.ok(job);
-      repository.persistDocuments(
-        job,
-        [{
-          body: "",
-          messageId: null,
-          messageOrdinal: null,
-          messageRole: null,
-          sessionId: null,
-          sourceType: "task_title",
-          taskId: "task-1",
-          title: "Latency troubleshooting",
-          vectorId: "task:task-1"
-        }]
-      );
-
-      const lexical = repository.lexicalSearch('"latency"', 5);
-      assert.equal(lexical[0]?.taskId, "task-1");
-    } finally {
-      repository.close();
-    }
-  } finally {
-    await rm(dir, { force: true, recursive: true });
-  }
-});
-
 function tableExists(database: BetterSqliteDatabase, tableName: string): boolean {
   const row = database
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
     .get(tableName);
   return row != null;
-}
-
-function readMemoryJobs(
-  database: BetterSqliteDatabase
-): ReadonlyArray<{
-  readonly entity_id: string;
-  readonly entity_type: string;
-  readonly task_id: string;
-}> {
-  return database
-    .prepare(
-      `
-        SELECT entity_id, entity_type, task_id
-        FROM task_memory_search_jobs
-        ORDER BY entity_type, entity_id
-      `
-    )
-    .all() as ReadonlyArray<{
-      readonly entity_id: string;
-      readonly entity_type: string;
-      readonly task_id: string;
-    }>;
 }
 
 function seedLegacySessionDatabase(databasePath: string): void {

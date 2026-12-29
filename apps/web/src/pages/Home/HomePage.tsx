@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { SESSION_HISTORY_MAX_QUERY_LENGTH } from "@tasker/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
+import { SessionResults } from "@/components/history/SessionResults";
 import { Button } from "@/components/ui/button";
-import { searchTaskMemory } from "@/api/task-memory-search";
 import {
   getTask,
   listTaskBundles
@@ -12,7 +13,6 @@ import { NewTaskDialog } from "./NewTaskDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { TaskGrid, TaskGridSkeleton } from "./TaskGrid";
 import { TaskToolbar } from "./TaskToolbar";
-import { MemorySearchResults } from "./MemorySearchResults";
 import { getVisibleTaskBundles, type TaskFilter } from "./task-filtering";
 import { usePullRequestStatuses } from "./use-pull-request-statuses";
 
@@ -43,14 +43,6 @@ export function HomePage(): React.JSX.Element {
     queryKey: ["tasks", parentTaskId]
   });
   const searchText = taskViewState.query.trim();
-  const memorySearchQuery = useQuery({
-    enabled: searchText.length > 0,
-    queryFn: () => searchTaskMemory(searchText),
-    queryKey: ["task-memory-search", searchText],
-    refetchInterval: (query) =>
-      query.state.data?.semanticStatus === "indexing" ? 1_000 : false,
-    staleTime: 5_000
-  });
   const parentTaskQuery = useQuery({
     enabled: parentTaskId != null,
     queryFn: () => getTask(parentTaskId ?? ""),
@@ -61,13 +53,12 @@ export function HomePage(): React.JSX.Element {
       tasksQuery.isSuccess
         ? getVisibleTaskBundles(tasksQuery.data, {
             filter: taskViewState.filter,
-            query: searchText.length === 0 ? taskViewState.query : "",
+            query: searchText,
           })
         : [],
     [
       taskViewState.filter,
       searchText,
-      taskViewState.query,
       tasksQuery.data,
       tasksQuery.isSuccess
     ]
@@ -126,14 +117,7 @@ export function HomePage(): React.JSX.Element {
               }}
               query={taskViewState.query}
             />
-            {searchText.length > 0 ? (
-              <MemorySearchResults
-                data={memorySearchQuery.data}
-                error={memorySearchQuery.error}
-                isLoading={memorySearchQuery.isLoading}
-                query={searchText}
-              />
-            ) : (
+            {searchText.length > 0 && visibleBundles.length === 0 ? null : (
               <TaskGrid
                 bundles={visibleBundles}
                 onSessionRun={() => {
@@ -141,6 +125,14 @@ export function HomePage(): React.JSX.Element {
                 }}
                 pullRequestStatuses={pullRequestStatuses}
               />
+            )}
+            {searchText.length === 0 ? null : (
+              <div className="mx-auto w-full max-w-[76rem]">
+                <SessionResults
+                  args={{ query: searchText.slice(0, SESSION_HISTORY_MAX_QUERY_LENGTH) }}
+                  getSessionLink={(sessionId) => `/search?${new URLSearchParams({ q: searchText, session: sessionId }).toString()}`}
+                />
+              </div>
             )}
           </>
         ) : null}

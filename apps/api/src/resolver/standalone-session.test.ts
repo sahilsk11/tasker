@@ -12,11 +12,14 @@ type App = Awaited<ReturnType<typeof createApp>>;
 
 type SessionRow = {
   readonly id: string;
+  readonly machineName: string | null;
+  readonly projectName: string | null;
   readonly provider: string;
   readonly providerId: string | null;
   readonly providerScope: string | null;
   readonly sourceUrl: string | null;
   readonly taskId: string | null;
+  readonly workingDirectory: string | null;
 };
 
 type Context = {
@@ -62,6 +65,18 @@ void test("POST /sessions registers a standalone session and dedupes by scoped T
     });
     assert.notEqual(otherEnvironment.session.id, first.session.id);
     assert.equal(otherEnvironment.session.providerScope, "env-b");
+
+    const longDir = `/Users/sahil/Projects/${"deep-folder/".repeat(25)}repo`;
+    const withProject = await register(app, {
+      providerId: "thread-1",
+      providerScope: "env-a",
+      provider: "t3",
+      projectName: "tasker",
+      workingDirectory: longDir
+    });
+    assert.equal(withProject.session.id, first.session.id);
+    assert.equal(withProject.session.projectName, "tasker");
+    assert.equal(withProject.session.workingDirectory, longDir);
   });
 });
 

@@ -144,7 +144,9 @@ function contextOf(input: CreateSessionInput): SessionContext {
     ...(input.clientName !== undefined ? { clientName: input.clientName } : {}),
     ...(input.displayTitle !== undefined ? { displayTitle: input.displayTitle } : {}),
     ...(input.machineName !== undefined ? { machineName: input.machineName } : {}),
-    ...(input.sourceUrl !== undefined ? { sourceUrl: input.sourceUrl } : {})
+    ...(input.projectName !== undefined ? { projectName: input.projectName } : {}),
+    ...(input.sourceUrl !== undefined ? { sourceUrl: input.sourceUrl } : {}),
+    ...(input.workingDirectory !== undefined ? { workingDirectory: input.workingDirectory } : {})
   };
 }
 

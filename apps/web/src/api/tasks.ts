@@ -50,7 +50,9 @@ export type ApiSession = {
   readonly appName: string | null;
   readonly clientName: string | null;
   readonly machineName: string | null;
+  readonly projectName: string | null;
   readonly sourceUrl: string | null;
+  readonly workingDirectory: string | null;
   readonly actionId: string | null;
   readonly claimedAt: string | null;
   readonly createdAt: string;

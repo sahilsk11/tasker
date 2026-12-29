@@ -86,7 +86,8 @@ function makeServer(options: TaskHistoryMcpOptions, listedProviders: readonly st
       });
       const sessions = page.sessions.slice(0, limit).map((session) => ({
         sessionId: session.id, title: session.displayTitle, provider: session.provider, providerId: session.providerId,
-        providerScope: session.providerScope, machineName: session.machineName, sourceUrl: safeSessionUrl(session.sourceUrl),
+        providerScope: session.providerScope, machineName: session.machineName, projectName: session.projectName,
+        workingDirectory: session.workingDirectory, sourceUrl: safeSessionUrl(session.sourceUrl),
         messageCount: session.messageCount, lastActivityAt: session.lastActivityAt.toISOString(), match: { kind: "recent" }
       }));
       const last = page.sessions.slice(0, limit).at(-1);
@@ -107,7 +108,8 @@ function makeServer(options: TaskHistoryMcpOptions, listedProviders: readonly st
     });
     const sessions = page.results.map((result) => ({
       sessionId: result.id, title: result.displayTitle, provider: result.provider, providerId: result.providerId,
-      providerScope: result.providerScope, machineName: result.machineName, sourceUrl: safeSessionUrl(result.sourceUrl),
+      providerScope: result.providerScope, machineName: result.machineName, projectName: result.projectName,
+      workingDirectory: result.workingDirectory, sourceUrl: safeSessionUrl(result.sourceUrl),
       messageCount: result.messageCount, lastActivityAt: result.lastActivityAt.toISOString(), match: result.match
     }));
     const last = page.results.at(-1);
@@ -138,7 +140,8 @@ function makeServer(options: TaskHistoryMcpOptions, listedProviders: readonly st
       const inputMessages = slice.messages.filter((message) => maxOrdinal === null || message.ordinal <= maxOrdinal);
       const page = pageHistory(inputMessages, limit, position.offset, maxOrdinal);
       return textResult({
-        sessionId, title: slice.session.displayTitle, sourceUrl: safeSessionUrl(slice.session.sourceUrl), messages: page.messages,
+        sessionId, title: slice.session.displayTitle, projectName: slice.session.projectName,
+        workingDirectory: slice.session.workingDirectory, sourceUrl: safeSessionUrl(slice.session.sourceUrl), messages: page.messages,
         nextCursor: page.next === null ? null : encodeCursor({ v: CURSOR_VERSION, kind: "read", sessionId, ...page.next } satisfies ReadCursor)
       });
     } catch (error) {

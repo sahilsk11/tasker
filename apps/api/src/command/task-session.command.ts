@@ -10,14 +10,17 @@ import { taskActionPromptValuesSchema } from "../domain/task-action-prompt-value
 import type { ClaimTaskSessionRequestInput } from "../service/task.service.js";
 
 const contextText = z.string().trim().min(1).max(200).nullable().optional();
+const workingDirectorySchema = z.string().trim().min(1).max(2048).nullable().optional();
 const sessionContextSchema = z.object({
   appName: contextText,
   clientName: contextText,
   displayTitle: contextText,
   machineName: contextText,
+  projectName: contextText,
   sourceUrl: z.string().trim().max(2048).refine((value) => safeSessionUrl(value) !== null, {
     message: "Expected an HTTP, HTTPS, T3 or Codex session link"
-  }).nullable().optional()
+  }).nullable().optional(),
+  workingDirectory: workingDirectorySchema
 });
 
 const providerScopeSchema = z.string().trim().min(1).max(200).nullable().optional();
@@ -77,7 +80,9 @@ export function parseSessionContext(body: unknown): SessionContext {
     ...(parsed.clientName !== undefined ? { clientName: parsed.clientName } : {}),
     ...(parsed.displayTitle !== undefined ? { displayTitle: parsed.displayTitle } : {}),
     ...(parsed.machineName !== undefined ? { machineName: parsed.machineName } : {}),
-    ...(parsed.sourceUrl !== undefined ? { sourceUrl: parsed.sourceUrl } : {})
+    ...(parsed.projectName !== undefined ? { projectName: parsed.projectName } : {}),
+    ...(parsed.sourceUrl !== undefined ? { sourceUrl: parsed.sourceUrl } : {}),
+    ...(parsed.workingDirectory !== undefined ? { workingDirectory: parsed.workingDirectory } : {})
   };
 }
 

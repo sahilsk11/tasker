@@ -120,11 +120,13 @@ function createSession(id: string): TaskSession {
     id,
     machineName: null,
     metadata: null,
+    projectName: null,
     provider: "fixture",
     providerId: null,
     providerScope: null,
     sourceUrl: null,
     taskId: null,
-    transcriptPath: null
+    transcriptPath: null,
+    workingDirectory: null
   };
 }

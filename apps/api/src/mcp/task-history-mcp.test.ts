@@ -15,8 +15,8 @@ const resolver: JWTVerifyGetKey = () => Promise.resolve(publicKey);
 const verifier = createAccessAssertionVerifier(resolver);
 const timestamp = new Date("2026-12-10T12:00:00.000Z");
 const sampleMessage: TaskSessionMessage = { contentHash: "hash", createdAt: timestamp, externalId: "external-1", id: "message-1", occurredAt: null, ordinal: 0, role: "assistant", sessionId: "session-1", text: "original transcript turn" };
-const sampleSession: TaskSession = { actionId: null, appName: null, claimedAt: null, clientName: null, createdAt: timestamp, displayTitle: "Test session", id: "session-1", machineName: "macbook", metadata: null, provider: "t3", providerId: "thread-1", providerScope: "env-1", sourceUrl: "https://example.test/session/1", taskId: null, transcriptPath: null };
-const sampleRecentSession: RecentTaskSession = { createdAt: timestamp, displayTitle: "Test session", id: "session-1", lastActivityAt: timestamp, lastOrdinal: 0, machineName: "macbook", messageCount: 1, provider: "t3", providerId: "thread-1", providerScope: "env-1", sourceUrl: "https://example.test/session/1", taskId: null, taskTitle: null };
+const sampleSession: TaskSession = { actionId: null, appName: null, claimedAt: null, clientName: null, createdAt: timestamp, displayTitle: "Test session", id: "session-1", machineName: "macbook", metadata: null, projectName: "tasker", provider: "t3", providerId: "thread-1", providerScope: "env-1", sourceUrl: "https://example.test/session/1", taskId: null, transcriptPath: null, workingDirectory: "/repo/tasker" };
+const sampleRecentSession: RecentTaskSession = { createdAt: timestamp, displayTitle: "Test session", id: "session-1", lastActivityAt: timestamp, lastOrdinal: 0, machineName: "macbook", messageCount: 1, projectName: "tasker", provider: "t3", providerId: "thread-1", providerScope: "env-1", sourceUrl: "https://example.test/session/1", taskId: null, taskTitle: null, workingDirectory: "/repo/tasker" };
 const sampleSlice: TaskSessionTranscriptSlice = { hasMoreAfter: false, hasMoreBefore: false, lastOrdinal: 0, messages: [sampleMessage], nextAfterOrdinal: null, nextBeforeOrdinal: null, session: sampleSession, totalMessages: 1 };
 
 function options(overrides: Partial<TaskHistoryMcpOptions> = {}): TaskHistoryMcpOptions {
@@ -31,7 +31,7 @@ async function send(method: string, params: unknown, opts = options(), jwt?: str
 }
 type RpcBody = { result: { content: ReadonlyArray<{ text: string }>; instructions?: string; isError?: boolean; serverInfo: { name: string }; tools: ReadonlyArray<{ name: string; annotations?: { readOnlyHint?: boolean }; inputSchema?: { properties?: Record<string, { type?: string; description?: string; enum?: readonly string[] }> } }> } };
 const body = async (r: Response) => await r.json() as RpcBody;
-type Payload = { error?: string | { code: string; sessionId: string; hint: string }; availableProviders?: string[]; sessions?: Array<{ sessionId: string; match: { kind: string; snippet?: string }; providerScope: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
+type Payload = { error?: string | { code: string; sessionId: string; hint: string }; availableProviders?: string[]; projectName?: string | null; workingDirectory?: string | null; sessions?: Array<{ sessionId: string; match: { kind: string; snippet?: string }; providerScope: string | null; projectName: string | null; workingDirectory: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
 const payload = (b: RpcBody) => JSON.parse(b.result.content[0]?.text ?? "") as Payload;
 
 void test("MCP exposes only search_sessions and read_session_history", async () => {
@@ -50,6 +50,8 @@ void test("MCP exposes only search_sessions and read_session_history", async () 
   assert.ok(recentSession);
   assert.equal(recentSession.sessionId, "session-1");
   assert.equal(recentSession.providerScope, "env-1");
+  assert.equal(recentSession.projectName, "tasker");
+  assert.equal(recentSession.workingDirectory, "/repo/tasker");
   assert.equal(recentSession.match.kind, "recent");
   const searched = payload(await body(await send("tools/call", { name: "search_sessions", arguments: { query: "thread-1" } })));
   const foundSession = searched.sessions?.[0];
@@ -62,6 +64,8 @@ void test("read_session_history returns full text oldest-first and carries lossl
   const oversized = { ...sampleMessage, ordinal: 2, text: longText };
   const opts = options({ transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }), listSessionProviders: () => Promise.resolve(["t3"]), readTranscript: (_id, request) => Promise.resolve({ ...sampleSlice, lastOrdinal: 2, messages: request.afterOrdinal === undefined ? [sampleMessage, oversized] : [oversized], session: sampleSession }), searchHistorySessions: () => Promise.resolve({ results: [], hasMore: false }) } });
   const first = payload(await body(await send("tools/call", { name: "read_session_history", arguments: { sessionId: "session-1", limit: 2 } }, opts)));
+  assert.equal(first.projectName, "tasker");
+  assert.equal(first.workingDirectory, "/repo/tasker");
   const firstMessages = first.messages;
   assert.ok(firstMessages);
   assert.equal(firstMessages[0]?.text, sampleMessage.text);

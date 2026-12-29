@@ -11,7 +11,9 @@ export type SessionContext = {
   readonly clientName?: string | null;
   readonly displayTitle?: string | null;
   readonly machineName?: string | null;
+  readonly projectName?: string | null;
   readonly sourceUrl?: string | null;
+  readonly workingDirectory?: string | null;
 };
 
 export type TaskSession = Required<SessionContext> & {
@@ -66,9 +68,11 @@ export type RecentTaskSession = {
   readonly providerId: string | null;
   readonly providerScope: string | null;
   readonly machineName: string | null;
+  readonly projectName: string | null;
   readonly sourceUrl: string | null;
   readonly taskId: TaskId | null;
   readonly taskTitle: string | null;
+  readonly workingDirectory: string | null;
 };
 
 export type RecentTaskSessionsPage = {

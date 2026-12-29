@@ -763,7 +763,9 @@ function normalizeClaimSessionInput(
     ...(input.clientName !== undefined ? { clientName: input.clientName } : {}),
     ...(input.displayTitle !== undefined ? { displayTitle: input.displayTitle } : {}),
     ...(input.machineName !== undefined ? { machineName: input.machineName } : {}),
+    ...(input.projectName !== undefined ? { projectName: input.projectName } : {}),
     ...(input.sourceUrl !== undefined ? { sourceUrl: input.sourceUrl } : {}),
+    ...(input.workingDirectory !== undefined ? { workingDirectory: input.workingDirectory } : {}),
     ...(metadata !== undefined ? { metadata } : {}),
     ...(input.provider !== undefined ? { provider: input.provider } : {}),
     ...(input.providerId !== undefined ? { providerId: input.providerId } : {}),
@@ -792,8 +794,8 @@ function getExtraClaimMetadata(
   input: ClaimTaskSessionRequestInput
 ): TaskSessionMetadata {
   const reservedKeys = new Set([
-    "appName", "clientName", "displayTitle", "machineName", "metadata",
-    "provider", "providerId", "providerScope", "sourceUrl", "transcriptPath"
+    "appName", "clientName", "displayTitle", "machineName", "metadata", "projectName",
+    "provider", "providerId", "providerScope", "sourceUrl", "transcriptPath", "workingDirectory"
   ]);
   return Object.fromEntries(
     Object.entries(input).filter(([key]) => !reservedKeys.has(key))

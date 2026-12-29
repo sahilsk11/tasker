@@ -122,8 +122,16 @@ void test("migrations upgrade legacy sessions and remain idempotent", async () =
         "000019_task_sessions_provider_id_idx",
         "000020_task_memory_search",
         "000021_standalone_sessions",
-        "000022_standalone_memory_search"
+        "000022_standalone_memory_search",
+        "000023_session_project_context"
       ]);
+
+      const sessionColumns = database
+        .prepare("PRAGMA table_info(sessions)")
+        .all()
+        .map((row) => (row as { name: string }).name);
+      assert.ok(sessionColumns.includes("project_name"));
+      assert.ok(sessionColumns.includes("working_directory"));
 
       const taskColumns = database
         .prepare("PRAGMA table_info(tasks)")

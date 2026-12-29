@@ -74,7 +74,9 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
       client_name: string | null;
       display_title: string | null;
       machine_name: string | null;
+      project_name: string | null;
       source_url: string | null;
+      working_directory: string | null;
       claimed_at: string;
       metadata_json: string | null;
       provider: string;
@@ -319,6 +321,8 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
         s.provider_id,
         s.provider_scope,
         s.machine_name,
+        s.project_name,
+        s.working_directory,
         s.task_id,
         t.title AS task_title,
         s.created_at,
@@ -369,13 +373,14 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
       ? [...new Set((normalized[0] ?? "").match(/[\p{L}\p{N}_-]+/gu) ?? [])].filter((word) => word.length >= 3)
       : [];
     const topicTitle = topicWords.length > 1
-      ? sql<boolean>`(${sql.join(topicWords.map((word) => sql<boolean>`instr(lower(coalesce(s.display_title, '')), ${word}) > 0`), sql` AND `)})`
+      ? sql<boolean>`(${sql.join(topicWords.map((word) => sql<boolean>`(instr(lower(coalesce(s.display_title, '')), ${word}) > 0 OR instr(lower(coalesce(s.project_name, '')), ${word}) > 0)`), sql` AND `)})`
       : sql<boolean>`0`;
     const topicMessage = topicWords.length > 1
       ? sql<boolean>`(${sql.join(topicWords.map((word) => sql<boolean>`instr(lower(searched_message.text), ${word}) > 0`), sql` AND `)})`
       : sql<boolean>`0`;
     const titleMatch = sql<boolean>`(${topicTitle} OR EXISTS (SELECT 1 FROM query_terms AS q WHERE
       instr(lower(coalesce(s.display_title, '')), q.term) > 0
+      OR instr(lower(coalesce(s.project_name, '')), q.term) > 0
       OR (length(coalesce(s.display_title, '')) >= 4 AND instr(q.term, lower(s.display_title)) > 0)))`;
     const messageExists = sql<boolean>`EXISTS (SELECT 1 FROM session_messages AS searched_message
       WHERE searched_message.session_id = s.id AND (${topicMessage} OR EXISTS (SELECT 1 FROM query_terms AS q WHERE
@@ -398,7 +403,7 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
     const rows = await sql<RecentSessionRow & { match_rank: number; snippet: string | null }>`
       WITH query_terms(term) AS (VALUES ${sql.join(normalized.map((term) => sql`(${term})`), sql`, `)})
       SELECT s.id, s.display_title, s.source_url, s.provider, s.provider_id, s.provider_scope,
-        s.machine_name, s.task_id, t.title AS task_title, s.created_at,
+        s.machine_name, s.project_name, s.working_directory, s.task_id, t.title AS task_title, s.created_at,
         COALESCE(activity.message_count, 0) AS message_count, activity.last_ordinal,
         COALESCE(activity.last_activity_at, s.created_at) AS last_activity_at,
         ${rank} AS match_rank,
@@ -441,9 +446,11 @@ type RecentSessionRow = {
   readonly provider_id: string | null;
   readonly provider_scope: string | null;
   readonly machine_name: string | null;
+  readonly project_name: string | null;
   readonly source_url: string | null;
   readonly task_id: string | null;
   readonly task_title: string | null;
+  readonly working_directory: string | null;
 };
 
 function toRecentTaskSession(row: RecentSessionRow): RecentTaskSession {
@@ -458,9 +465,11 @@ function toRecentTaskSession(row: RecentSessionRow): RecentTaskSession {
     providerId: row.provider_id,
     providerScope: row.provider_scope,
     machineName: row.machine_name,
+    projectName: row.project_name,
     sourceUrl: safeSessionUrl(row.source_url),
     taskId: row.task_id,
-    taskTitle: row.task_title
+    taskTitle: row.task_title,
+    workingDirectory: row.working_directory
   };
 }
 
@@ -477,12 +486,14 @@ function toInsertRow(input: CreateSessionInput) {
     id: randomUUID(),
     machine_name: input.machineName ?? null,
     metadata_json: serializeMetadata(input.metadata),
+    project_name: input.projectName ?? null,
     provider: input.provider,
     provider_id: input.providerId ?? null,
     provider_scope: input.providerScope ?? null,
     source_url: input.sourceUrl === undefined ? safeSessionUrl(input.metadata?.["url"]) : input.sourceUrl,
     task_id: input.taskId ?? null,
-    transcript_path: input.transcriptPath ?? null
+    transcript_path: input.transcriptPath ?? null,
+    working_directory: input.workingDirectory ?? null
   };
 }
 
@@ -497,7 +508,9 @@ function contextValues(input: SessionContext) {
     ...(input.clientName !== undefined ? { client_name: input.clientName } : {}),
     ...(input.displayTitle !== undefined ? { display_title: input.displayTitle } : {}),
     ...(input.machineName !== undefined ? { machine_name: input.machineName } : {}),
-    ...(input.sourceUrl !== undefined ? { source_url: input.sourceUrl } : {})
+    ...(input.projectName !== undefined ? { project_name: input.projectName } : {}),
+    ...(input.sourceUrl !== undefined ? { source_url: input.sourceUrl } : {}),
+    ...(input.workingDirectory !== undefined ? { working_directory: input.workingDirectory } : {})
   };
 }
 
@@ -511,9 +524,11 @@ function toTaskSession(row: TaskSessionRow): TaskSession {
     clientName: row.client_name,
     displayTitle: row.display_title,
     machineName: row.machine_name,
+    projectName: row.project_name,
     id: row.id,
     metadata,
     sourceUrl: safeSessionUrl(row.source_url),
+    workingDirectory: row.working_directory,
     provider: row.provider,
     providerId: row.provider_id,
     providerScope: row.provider_scope,

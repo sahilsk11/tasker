@@ -17,7 +17,7 @@ void test("the two MCP tools search and read real SQLite session history", async
   const directory = await mkdtemp(join(tmpdir(), "tasker-mcp-integration-"));
   const runtime = createTaskerRuntime({ databasePath: join(directory, "tasker.sqlite") });
   try {
-    const session = await runtime.repositories.session.create({ displayTitle: "Deploy marker integration", provider: "t3", providerId: "thread-integration", providerScope: "machine-a", machineName: "laptop", sourceUrl: "t3-thread://v2/machine-a/thread-integration" });
+    const session = await runtime.repositories.session.create({ displayTitle: "Deploy marker integration", projectName: "tasker", provider: "t3", providerId: "thread-integration", providerScope: "machine-a", machineName: "laptop", sourceUrl: "t3-thread://v2/machine-a/thread-integration", workingDirectory: `/Users/sahil/Projects/tasker/${"nested/".repeat(35)}leaf` });
     await runtime.services.sessionMessage.pushMessages(session.id, { messages: [
       { externalId: "one", ordinal: 0, role: "user", text: "We discussed deploymarker rollout" },
       { externalId: "two", ordinal: 1, role: "assistant", text: "The rollout completed safely" }
@@ -37,7 +37,7 @@ void test("the two MCP tools search and read real SQLite session history", async
       const response = await handleTaskHistoryMcp(new Request("https://tasker-mcp.test/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "Cf-Access-Jwt-Assertion": jwt }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), { accessAudience: audience, transcripts: runtime.services.sessionMessage, verifyAccessAssertion: verifier });
       const result = await response.json() as { result: { content: Array<{ text: string }>; isError?: boolean } };
       assert.equal(result.result.isError, expectError ? true : undefined, result.result.content[0]?.text);
-      return JSON.parse(result.result.content[0]?.text ?? "") as { availableProviders?: string[]; sessions?: Array<{ sessionId: string; provider: string; match: { kind: string; snippet?: string }; providerScope: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
+      return JSON.parse(result.result.content[0]?.text ?? "") as { availableProviders?: string[]; projectName?: string | null; workingDirectory?: string | null; sessions?: Array<{ sessionId: string; provider: string; match: { kind: string; snippet?: string }; providerScope: string | null; projectName: string | null; workingDirectory: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
     };
     const listResponse = await handleTaskHistoryMcp(new Request("https://tasker-mcp.test/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "Cf-Access-Jwt-Assertion": jwt }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }), { accessAudience: audience, transcripts: runtime.services.sessionMessage, verifyAccessAssertion: verifier });
     const listBody = await listResponse.json() as { result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, { description?: string; enum?: readonly string[] }> } }> } };
@@ -49,6 +49,14 @@ void test("the two MCP tools search and read real SQLite session history", async
     assert.ok(exactSession);
     assert.equal(exactSession.match.kind, "exact_id");
     assert.equal(exactSession.providerScope, "machine-a");
+    assert.equal(exactSession.projectName, "tasker");
+    assert.equal(exactSession.workingDirectory, session.workingDirectory);
+    const byProject = await call("search_sessions", { query: "tasker" });
+    assert.equal(byProject.sessions?.some((item) => item.sessionId === session.id && item.match.kind === "title"), true);
+    const byProjectTopic = await call("search_sessions", { query: "tasker deploy" });
+    assert.equal(byProjectTopic.sessions?.some((item) => item.sessionId === session.id && item.match.kind === "title"), true);
+    const reverseProject = await call("search_sessions", { query: "unrelated note mentioning tasker briefly" });
+    assert.equal(reverseProject.sessions?.some((item) => item.sessionId === session.id), false);
     const byMessage = await call("search_sessions", { query: "deploymarker" });
     const messageSession = byMessage.sessions?.[0];
     assert.ok(messageSession);
@@ -140,6 +148,8 @@ void test("the two MCP tools search and read real SQLite session history", async
     const crossedRead = await call("read_session_history", { sessionId: manyMessages.id, cursor: oversizedPage.nextCursor }, true);
     assert.equal(crossedRead.messages, undefined);
     const history = await call("read_session_history", { sessionId: session.id, limit: 1 });
+    assert.equal(history.projectName, "tasker");
+    assert.equal(history.workingDirectory, session.workingDirectory);
     const historyMessages = history.messages;
     assert.ok(historyMessages);
     assert.deepEqual(historyMessages.map((m) => m.ordinal), [0]);

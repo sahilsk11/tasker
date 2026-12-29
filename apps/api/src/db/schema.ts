@@ -101,7 +101,9 @@ export type TaskSessionsTable = {
   readonly client_name: string | null;
   readonly display_title: string | null;
   readonly machine_name: string | null;
+  readonly project_name: string | null;
   readonly source_url: string | null;
+  readonly working_directory: string | null;
   readonly action_id: string | null;
   readonly claimed_at: string | null;
   readonly created_at: Generated<string>;

@@ -57,6 +57,7 @@ export type TaskSessionRepository = {
   ) => Promise<readonly TaskSession[]>;
   readonly updateContextById: (sessionId: string, input: SessionContext) => Promise<TaskSession | null>;
   readonly listByTaskId: (taskId: TaskId) => Promise<readonly TaskSession[]>;
+  readonly listProviders: () => Promise<readonly string[]>;
   readonly listRecent: (options?: ListRecentTaskSessionsOptions) => Promise<RecentTaskSessionsPage>;
   readonly searchHistory: (terms: readonly string[], options: SearchHistorySessionsOptions) => Promise<HistorySessionSearchPage>;
 };
@@ -275,6 +276,18 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
       .execute();
 
     return rows.map(toTaskSession);
+  }
+
+  public async listProviders(): Promise<readonly string[]> {
+    const rows = await this.db
+      .selectFrom("sessions")
+      .select("provider")
+      .distinct()
+      .where("claimed_at", "is not", null)
+      .orderBy("provider", "asc")
+      .execute();
+
+    return rows.map((row) => row.provider);
   }
 
   public async listRecent(

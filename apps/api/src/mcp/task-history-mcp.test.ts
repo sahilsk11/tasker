@@ -21,7 +21,7 @@ const sampleSlice: TaskSessionTranscriptSlice = { hasMoreAfter: false, hasMoreBe
 
 function options(overrides: Partial<TaskHistoryMcpOptions> = {}): TaskHistoryMcpOptions {
   return { accessAudience: audience, verifyAccessAssertion: verifier,
-    transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [sampleRecentSession] }), readTranscript: () => Promise.resolve(sampleSlice), searchHistorySessions: () => Promise.resolve({ results: [{ ...sampleRecentSession, match: { kind: "exact_id" } }], hasMore: false } satisfies HistorySessionSearchPage) }, ...overrides };
+    transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [sampleRecentSession] }), listSessionProviders: () => Promise.resolve(["grokbot", "t3"]), readTranscript: () => Promise.resolve(sampleSlice), searchHistorySessions: () => Promise.resolve({ results: [{ ...sampleRecentSession, match: { kind: "exact_id" } }], hasMore: false } satisfies HistorySessionSearchPage) }, ...overrides };
 }
 async function assertion(claims: { aud?: string | string[]; exp?: number; iss?: string } = {}): Promise<string> {
   return new SignJWT({}).setProtectedHeader({ alg: "RS256", kid: "test-key" }).setIssuer(claims.iss ?? TASKER_ACCESS_ISSUER).setAudience(claims.aud ?? audience).setExpirationTime(claims.exp ?? Math.floor(Date.now() / 1000) + 120).sign(privateKey);
@@ -29,9 +29,9 @@ async function assertion(claims: { aud?: string | string[]; exp?: number; iss?: 
 async function send(method: string, params: unknown, opts = options(), jwt?: string, headers: Record<string, string> = {}) {
   return handleTaskHistoryMcp(new Request("https://tasker.test/api/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "Cf-Access-Jwt-Assertion": jwt ?? await assertion(), ...headers }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }), opts);
 }
-type RpcBody = { result: { content: ReadonlyArray<{ text: string }>; instructions?: string; isError?: boolean; serverInfo: { name: string }; tools: ReadonlyArray<{ name: string; annotations?: { readOnlyHint?: boolean } }> } };
+type RpcBody = { result: { content: ReadonlyArray<{ text: string }>; instructions?: string; isError?: boolean; serverInfo: { name: string }; tools: ReadonlyArray<{ name: string; annotations?: { readOnlyHint?: boolean }; inputSchema?: { properties?: Record<string, { type?: string; description?: string; enum?: readonly string[] }> } }> } };
 const body = async (r: Response) => await r.json() as RpcBody;
-type Payload = { error?: string | { code: string; sessionId: string; hint: string }; sessions?: Array<{ sessionId: string; match: { kind: string; snippet?: string }; providerScope: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
+type Payload = { error?: string | { code: string; sessionId: string; hint: string }; availableProviders?: string[]; sessions?: Array<{ sessionId: string; match: { kind: string; snippet?: string }; providerScope: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
 const payload = (b: RpcBody) => JSON.parse(b.result.content[0]?.text ?? "") as Payload;
 
 void test("MCP exposes only search_sessions and read_session_history", async () => {
@@ -40,6 +40,11 @@ void test("MCP exposes only search_sessions and read_session_history", async () 
   const listed = await body(await send("tools/list", {}));
   assert.deepEqual(listed.result.tools.map((t) => t.name).sort(), ["read_session_history", "search_sessions"]);
   assert.ok(listed.result.tools.every((t) => t.annotations?.readOnlyHint));
+  const providerSchema = listed.result.tools.find((t) => t.name === "search_sessions")?.inputSchema?.properties?.["provider"];
+  assert.ok(providerSchema);
+  assert.equal(providerSchema.type, "string");
+  assert.equal(providerSchema.enum, undefined);
+  assert.match(providerSchema.description ?? "", /'grokbot', 't3'/);
   const recent = payload(await body(await send("tools/call", { name: "search_sessions", arguments: {} })));
   const recentSession = recent.sessions?.[0];
   assert.ok(recentSession);
@@ -55,7 +60,7 @@ void test("MCP exposes only search_sessions and read_session_history", async () 
 void test("read_session_history returns full text oldest-first and carries lossless Unicode continuation", async () => {
   const longText = "🙂e\u0301".repeat(9_000);
   const oversized = { ...sampleMessage, ordinal: 2, text: longText };
-  const opts = options({ transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }), readTranscript: (_id, request) => Promise.resolve({ ...sampleSlice, lastOrdinal: 2, messages: request.afterOrdinal === undefined ? [sampleMessage, oversized] : [oversized], session: sampleSession }), searchHistorySessions: () => Promise.resolve({ results: [], hasMore: false }) } });
+  const opts = options({ transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }), listSessionProviders: () => Promise.resolve(["t3"]), readTranscript: (_id, request) => Promise.resolve({ ...sampleSlice, lastOrdinal: 2, messages: request.afterOrdinal === undefined ? [sampleMessage, oversized] : [oversized], session: sampleSession }), searchHistorySessions: () => Promise.resolve({ results: [], hasMore: false }) } });
   const first = payload(await body(await send("tools/call", { name: "read_session_history", arguments: { sessionId: "session-1", limit: 2 } }, opts)));
   const firstMessages = first.messages;
   assert.ok(firstMessages);
@@ -75,7 +80,7 @@ void test("read_session_history returns full text oldest-first and carries lossl
 });
 
 void test("unknown sessions use structured session_not_found errors and malformed cursors are rejected", async () => {
-  const opts = options({ transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }), readTranscript: () => Promise.reject(new NotFoundError("gone")), searchHistorySessions: () => Promise.resolve({ results: [], hasMore: false }) } });
+  const opts = options({ transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }), listSessionProviders: () => Promise.resolve(["t3"]), readTranscript: () => Promise.reject(new NotFoundError("gone")), searchHistorySessions: () => Promise.resolve({ results: [], hasMore: false }) } });
   const missing = await body(await send("tools/call", { name: "read_session_history", arguments: { sessionId: "missing" } }, opts));
   assert.equal(missing.result.isError, true);
   assert.deepEqual(payload(missing).error, { code: "session_not_found", sessionId: "missing", hint: "Use search_sessions to find an available sessionId." });
@@ -100,11 +105,16 @@ void test("MCP authentication, origin, and query validation fail closed", async 
 void test("search_sessions trims provider filter and forwards it to browse and search", async () => {
   const seenBrowse: Array<string | undefined> = [];
   const seenSearch: Array<string | undefined> = [];
+  let providerListCalls = 0;
   const opts = options({
     transcripts: {
       listRecentSessions: (request) => {
         seenBrowse.push(request?.provider);
         return Promise.resolve({ nextBefore: null, sessions: [sampleRecentSession] });
+      },
+      listSessionProviders: () => {
+        providerListCalls += 1;
+        return Promise.resolve(["codex", "t3"]);
       },
       readTranscript: () => Promise.resolve(sampleSlice),
       searchHistorySessions: (_terms, request) => {
@@ -117,4 +127,16 @@ void test("search_sessions trims provider filter and forwards it to browse and s
   await body(await send("tools/call", { name: "search_sessions", arguments: { query: "thread-1", provider: "  codex  " } }, opts));
   assert.deepEqual(seenBrowse, ["t3"]);
   assert.deepEqual(seenSearch, ["codex"]);
+  assert.equal(providerListCalls, 0);
+});
+
+void test("provider discovery falls back when empty and caps long descriptions", async () => {
+  const emptyOpts = options({ transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }), listSessionProviders: () => Promise.resolve([]), readTranscript: () => Promise.resolve(sampleSlice), searchHistorySessions: () => Promise.resolve({ results: [], hasMore: false }) } });
+  const emptyList = await body(await send("tools/list", {}, emptyOpts));
+  assert.match(emptyList.result.tools.find((t) => t.name === "search_sessions")?.inputSchema?.properties?.["provider"]?.description ?? "", /for example 't3'/);
+
+  const manyProviders = Array.from({ length: 22 }, (_, index) => `provider-${String(index).padStart(2, "0")}`);
+  const manyOpts = options({ transcripts: { listRecentSessions: () => Promise.resolve({ nextBefore: null, sessions: [] }), listSessionProviders: () => Promise.resolve(manyProviders), readTranscript: () => Promise.resolve(sampleSlice), searchHistorySessions: () => Promise.resolve({ results: [], hasMore: false }) } });
+  const manyList = await body(await send("tools/list", {}, manyOpts));
+  assert.match(manyList.result.tools.find((t) => t.name === "search_sessions")?.inputSchema?.properties?.["provider"]?.description ?? "", /and 2 more\./);
 });

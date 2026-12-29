@@ -126,6 +126,10 @@ export class TaskSessionMessageService {
     return { messages, session };
   }
 
+  public async listSessionProviders(): Promise<readonly string[]> {
+    return this.sessions.listProviders();
+  }
+
   public async listRecentSessions(
     options: ListRecentTaskSessionsOptions = {}
   ): Promise<RecentTaskSessionsPage> {

@@ -10,6 +10,7 @@ import { createAccessAssertionVerifier, type AccessAssertionVerifier } from "./a
 const MAX_TOOL_RESULTS = 20;
 const MAX_HISTORY_MESSAGES = 25;
 const MAX_HISTORY_TEXT_CODE_POINTS = 16_000;
+const MAX_LISTED_PROVIDERS = 20;
 const DEFAULT_TOOL_RESULTS = 10;
 const MCP_SERVER_VERSION = "2.0.0";
 const CURSOR_VERSION = 1;
@@ -20,7 +21,7 @@ export const TASK_HISTORY_MCP_INSTRUCTIONS = [
   "Use read_session_history with the returned internal sessionId to read the transcript oldest-first. Continue with its opaque cursor until nextCursor is null."
 ].join(" ");
 
-type HistoryTranscripts = Pick<TaskSessionMessageService, "listRecentSessions" | "readTranscript" | "searchHistorySessions">;
+type HistoryTranscripts = Pick<TaskSessionMessageService, "listRecentSessions" | "listSessionProviders" | "readTranscript" | "searchHistorySessions">;
 export type TaskHistoryMcpOptions = {
   readonly accessAudience?: string;
   readonly transcripts: HistoryTranscripts;
@@ -32,9 +33,8 @@ type SearchCursor = { readonly v: 1; readonly kind: "search"; readonly queryKey:
 type ReadCursor = { readonly v: 1; readonly kind: "read"; readonly sessionId: string; readonly afterOrdinal: number; readonly offset: number; readonly maxOrdinal: number | null };
 type Cursor = BrowseCursor | SearchCursor | ReadCursor;
 const resultLimit = z.number().int().min(1).max(MAX_TOOL_RESULTS).default(DEFAULT_TOOL_RESULTS);
-const searchInput = {
+const searchInputBase = {
   query: z.string().min(1).max(240).optional(),
-  provider: z.string().trim().min(1).max(64).describe("Optional exact provider filter (for example 't3', 'codex', or 'grokbot')").optional(),
   limit: resultLimit,
   cursor: z.string().min(1).max(512).optional()
 };
@@ -52,20 +52,24 @@ export async function handleTaskHistoryMcp(request: Request, options: TaskHistor
   } catch {
     return noStoreJson({ error: "Invalid Cloudflare Access assertion" }, 401);
   }
+  const providers = await isToolsListRequest(request) ? await options.transcripts.listSessionProviders() : [];
   const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-  await makeServer(options).connect(transport);
+  await makeServer(options, providers).connect(transport);
   const response = await transport.handleRequest(request);
   const headers = new Headers(response.headers);
   headers.set("cache-control", "no-store");
   return new Response(response.body, { headers, status: response.status, statusText: response.statusText });
 }
 
-function makeServer(options: TaskHistoryMcpOptions): McpServer {
+function makeServer(options: TaskHistoryMcpOptions, listedProviders: readonly string[]): McpServer {
   const server = new McpServer({ name: "tasker-history", version: MCP_SERVER_VERSION }, { instructions: TASK_HISTORY_MCP_INSTRUCTIONS });
   server.registerTool("search_sessions", {
     title: "Search Tasker sessions",
     description: "Find sessions by identifier, title, or transcript text, optionally filtered by provider. Omit query to browse recent sessions. Search relevance can change between pages as history is updated.",
-    inputSchema: searchInput,
+    inputSchema: {
+      ...searchInputBase,
+      provider: z.string().trim().min(1).max(64).describe(providerDescription(listedProviders)).optional()
+    },
     annotations: readAnnotations
   }, async ({ query, provider, limit, cursor }) => {
     const decoded = cursor === undefined ? null : decodeCursor(cursor);
@@ -87,7 +91,12 @@ function makeServer(options: TaskHistoryMcpOptions): McpServer {
       }));
       const last = page.sessions.slice(0, limit).at(-1);
       const hasMore = page.sessions.length > limit || page.nextBefore !== null;
-      return textResult({ nextCursor: hasMore && last ? encodeCursor({ v: CURSOR_VERSION, kind: "browse", before: last.lastActivityAt.toISOString(), sessionId: last.id, ...(provider === undefined ? {} : { provider }) } satisfies BrowseCursor) : null, sessions });
+      const availableProviders = provider !== undefined && sessions.length === 0 ? await options.transcripts.listSessionProviders() : undefined;
+      return textResult({
+        nextCursor: hasMore && last ? encodeCursor({ v: CURSOR_VERSION, kind: "browse", before: last.lastActivityAt.toISOString(), sessionId: last.id, ...(provider === undefined ? {} : { provider }) } satisfies BrowseCursor) : null,
+        sessions,
+        ...(availableProviders === undefined ? {} : { availableProviders })
+      });
     }
 
     const position = decoded?.kind === "search" ? decoded.after : undefined;
@@ -106,7 +115,8 @@ function makeServer(options: TaskHistoryMcpOptions): McpServer {
       v: CURSOR_VERSION, kind: "search", queryKey: queryKey ?? "",
       after: { rank: matchRank(last.match.kind), lastActivityAt: last.lastActivityAt.toISOString(), sessionId: last.id }
     } satisfies SearchCursor) : null;
-    return textResult({ nextCursor, sessions });
+    const availableProviders = provider !== undefined && sessions.length === 0 ? await options.transcripts.listSessionProviders() : undefined;
+    return textResult({ nextCursor, sessions, ...(availableProviders === undefined ? {} : { availableProviders }) });
   });
 
   server.registerTool("read_session_history", {
@@ -197,6 +207,24 @@ function isSearchAfter(value: unknown): value is HistorySessionSearchAfter {
 }
 function toolError(message: string) { return { ...textResult({ error: message }), isError: true }; }
 function textResult(value: unknown) { return { content: [{ type: "text" as const, text: JSON.stringify(value) }] }; }
+function providerDescription(providers: readonly string[]): string {
+  if (providers.length === 0) {
+    return "Optional exact provider filter (for example 't3', 'codex', or 'grokbot').";
+  }
+  const shown = providers.slice(0, MAX_LISTED_PROVIDERS).map((provider) => `'${provider}'`).join(", ");
+  const suffix = providers.length > MAX_LISTED_PROVIDERS ? `, and ${String(providers.length - MAX_LISTED_PROVIDERS)} more` : "";
+  return `Optional exact provider filter. Available providers: ${shown}${suffix}.`;
+}
+async function isToolsListRequest(request: Request): Promise<boolean> {
+  if (request.method !== "POST") { return false; }
+  try {
+    const payload: unknown = await request.clone().json();
+    const messages: readonly unknown[] = Array.isArray(payload) ? payload : [payload];
+    return messages.some((message) => typeof message === "object" && message !== null && "method" in message && message.method === "tools/list");
+  } catch {
+    return false;
+  }
+}
 function originMatches(request: Request): boolean {
   const origin = request.headers.get("Origin");
   if (origin == null) { return true; }

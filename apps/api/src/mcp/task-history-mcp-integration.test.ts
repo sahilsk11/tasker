@@ -37,8 +37,13 @@ void test("the two MCP tools search and read real SQLite session history", async
       const response = await handleTaskHistoryMcp(new Request("https://tasker-mcp.test/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "Cf-Access-Jwt-Assertion": jwt }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), { accessAudience: audience, transcripts: runtime.services.sessionMessage, verifyAccessAssertion: verifier });
       const result = await response.json() as { result: { content: Array<{ text: string }>; isError?: boolean } };
       assert.equal(result.result.isError, expectError ? true : undefined, result.result.content[0]?.text);
-      return JSON.parse(result.result.content[0]?.text ?? "") as { sessions?: Array<{ sessionId: string; provider: string; match: { kind: string; snippet?: string }; providerScope: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
+      return JSON.parse(result.result.content[0]?.text ?? "") as { availableProviders?: string[]; sessions?: Array<{ sessionId: string; provider: string; match: { kind: string; snippet?: string }; providerScope: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
     };
+    const listResponse = await handleTaskHistoryMcp(new Request("https://tasker-mcp.test/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "Cf-Access-Jwt-Assertion": jwt }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }), { accessAudience: audience, transcripts: runtime.services.sessionMessage, verifyAccessAssertion: verifier });
+    const listBody = await listResponse.json() as { result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, { description?: string; enum?: readonly string[] }> } }> } };
+    const providerProperty = listBody.result.tools.find((tool) => tool.name === "search_sessions")?.inputSchema.properties["provider"];
+    assert.equal(providerProperty?.enum, undefined);
+    assert.match(providerProperty?.description ?? "", /'codex', 't3'/);
     const exact = await call("search_sessions", { query: "thread-integration" });
     const exactSession = exact.sessions?.[0];
     assert.ok(exactSession);
@@ -88,8 +93,13 @@ void test("the two MCP tools search and read real SQLite session history", async
 
     const codexOnly = await call("search_sessions", { provider: "codex" });
     assert.deepEqual(codexOnly.sessions?.map((item) => item.sessionId), [ambiguousB.id]);
+    assert.equal(codexOnly.availableProviders, undefined);
     const unknownProvider = await call("search_sessions", { provider: "grokbot" });
     assert.deepEqual(unknownProvider.sessions, []);
+    assert.deepEqual(unknownProvider.availableProviders, ["codex", "t3"]);
+    const emptySearchProvider = await call("search_sessions", { query: "deploymarker", provider: "codex" });
+    assert.deepEqual(emptySearchProvider.sessions, []);
+    assert.deepEqual(emptySearchProvider.availableProviders, ["codex", "t3"]);
     const filteredExact = await call("search_sessions", { query: "ambiguous-history-id", provider: "codex" });
     assert.deepEqual(filteredExact.sessions?.map((item) => item.sessionId), [ambiguousB.id]);
     const filteredSearchFirst = await call("search_sessions", { query: "ambiguous-history-id", provider: "t3", limit: 1 });

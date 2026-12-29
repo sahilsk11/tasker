@@ -37,8 +37,13 @@ void test("the two MCP tools search and read real SQLite session history", async
       const response = await handleTaskHistoryMcp(new Request("https://tasker-mcp.test/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "Cf-Access-Jwt-Assertion": jwt }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) }), { accessAudience: audience, transcripts: runtime.services.sessionMessage, verifyAccessAssertion: verifier });
       const result = await response.json() as { result: { content: Array<{ text: string }>; isError?: boolean } };
       assert.equal(result.result.isError, expectError ? true : undefined, result.result.content[0]?.text);
-      return JSON.parse(result.result.content[0]?.text ?? "") as { sessions?: Array<{ sessionId: string; match: { kind: string; snippet?: string }; providerScope: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
+      return JSON.parse(result.result.content[0]?.text ?? "") as { availableProviders?: string[]; sessions?: Array<{ sessionId: string; provider: string; match: { kind: string; snippet?: string }; providerScope: string | null }>; messages?: Array<{ ordinal: number; text: string; continued: boolean }>; nextCursor?: string | null };
     };
+    const listResponse = await handleTaskHistoryMcp(new Request("https://tasker-mcp.test/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "Cf-Access-Jwt-Assertion": jwt }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }), { accessAudience: audience, transcripts: runtime.services.sessionMessage, verifyAccessAssertion: verifier });
+    const listBody = await listResponse.json() as { result: { tools: Array<{ name: string; inputSchema: { properties: Record<string, { description?: string; enum?: readonly string[] }> } }> } };
+    const providerProperty = listBody.result.tools.find((tool) => tool.name === "search_sessions")?.inputSchema.properties["provider"];
+    assert.equal(providerProperty?.enum, undefined);
+    assert.match(providerProperty?.description ?? "", /'codex', 't3'/);
     const exact = await call("search_sessions", { query: "thread-integration" });
     const exactSession = exact.sessions?.[0];
     assert.ok(exactSession);
@@ -85,6 +90,40 @@ void test("the two MCP tools search and read real SQLite session history", async
     assert.notEqual(tiedSecondSession.sessionId, tiedFirst.sessions?.[0]?.sessionId);
     const crossedSearch = await call("search_sessions", { query: "different-query", limit: 1, cursor: tiedFirst.nextCursor }, true);
     assert.equal(crossedSearch.sessions, undefined);
+
+    const codexOnly = await call("search_sessions", { provider: "codex" });
+    assert.deepEqual(codexOnly.sessions?.map((item) => item.sessionId), [ambiguousB.id]);
+    assert.equal(codexOnly.availableProviders, undefined);
+    const unknownProvider = await call("search_sessions", { provider: "grokbot" });
+    assert.deepEqual(unknownProvider.sessions, []);
+    assert.deepEqual(unknownProvider.availableProviders, ["codex", "t3"]);
+    const emptySearchProvider = await call("search_sessions", { query: "deploymarker", provider: "codex" });
+    assert.deepEqual(emptySearchProvider.sessions, []);
+    assert.deepEqual(emptySearchProvider.availableProviders, ["codex", "t3"]);
+    const filteredExact = await call("search_sessions", { query: "ambiguous-history-id", provider: "codex" });
+    assert.deepEqual(filteredExact.sessions?.map((item) => item.sessionId), [ambiguousB.id]);
+    const filteredSearchFirst = await call("search_sessions", { query: "ambiguous-history-id", provider: "t3", limit: 1 });
+    assert.deepEqual(filteredSearchFirst.sessions?.map((item) => item.sessionId), [ambiguousA.id]);
+    assert.equal(filteredSearchFirst.nextCursor, null);
+    const crossedSearchProvider = await call("search_sessions", { query: "ambiguous-history-id", provider: "codex", limit: 1, cursor: tiedFirst.nextCursor }, true);
+    assert.equal(crossedSearchProvider.sessions, undefined);
+
+    const filteredBrowseFirst = await call("search_sessions", { provider: "t3", limit: 2 });
+    assert.ok(filteredBrowseFirst.nextCursor);
+    const firstBrowseSessions = filteredBrowseFirst.sessions;
+    assert.ok(firstBrowseSessions);
+    assert.equal(firstBrowseSessions.length, 2);
+    assert.equal(firstBrowseSessions.every((item) => item.provider === "t3"), true);
+    const filteredBrowseSecond = await call("search_sessions", { provider: "t3", limit: 2, cursor: filteredBrowseFirst.nextCursor });
+    const secondBrowseSessions = filteredBrowseSecond.sessions;
+    assert.ok(secondBrowseSessions);
+    assert.ok(secondBrowseSessions.length > 0);
+    assert.equal(secondBrowseSessions.every((item) => item.provider === "t3"), true);
+    assert.equal(secondBrowseSessions.some((item) => firstBrowseSessions.some((first) => first.sessionId === item.sessionId)), false);
+    const crossedBrowseProvider = await call("search_sessions", { provider: "codex", limit: 2, cursor: filteredBrowseFirst.nextCursor }, true);
+    assert.equal(crossedBrowseProvider.sessions, undefined);
+    const crossedBrowseUnfiltered = await call("search_sessions", { limit: 2, cursor: filteredBrowseFirst.nextCursor }, true);
+    assert.equal(crossedBrowseUnfiltered.sessions, undefined);
 
     const oversizedPage = await call("read_session_history", { sessionId: oversized.id, limit: 25 });
     assert.ok(oversizedPage.nextCursor);

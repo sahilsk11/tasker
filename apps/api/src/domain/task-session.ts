@@ -50,6 +50,7 @@ export type ListRecentTaskSessionsOptions = {
   readonly beforeId?: string;
   readonly before?: string;
   readonly limit?: number;
+  readonly provider?: SessionProvider;
   readonly since?: string;
   readonly taskId?: TaskId;
 };
@@ -80,6 +81,11 @@ export type HistorySessionSearchAfter = {
   readonly rank: number;
   readonly lastActivityAt: string;
   readonly sessionId: string;
+};
+export type SearchHistorySessionsOptions = {
+  readonly after?: HistorySessionSearchAfter;
+  readonly limit: number;
+  readonly provider?: SessionProvider;
 };
 export type HistorySessionSearchResult = RecentTaskSession & {
   readonly match: { readonly kind: HistorySessionMatchKind; readonly snippet?: string };

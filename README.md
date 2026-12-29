@@ -184,10 +184,14 @@ its messages. The UI shows task navigation only when a task exists.
 The read-only MCP endpoint is `/mcp` on the configured MCP hostname. It exposes
 two tools:
 
-- `search_sessions({ query?, limit?, cursor? })` finds sessions by exact ID,
-  ID fragment, title, or indexed transcript text. Omit `query` to browse recent
-  activity. Results identify the internal `sessionId` and retain provider
-  scope so similarly named sessions from different machines remain distinct.
+- `search_sessions({ query?, provider?, limit?, cursor? })` finds sessions by exact ID,
+  ID fragment, title, or indexed transcript text, optionally restricted to an exact
+  `provider` (for example `t3`, `codex`, or `grokbot`). `tools/list` includes live
+  available providers in the `provider` description, and empty provider-filtered
+  results include `availableProviders` so callers can recover without guessing.
+  Omit `query` to browse recent activity. Results identify the internal
+  `sessionId` and retain provider scope so similarly named sessions from
+  different machines remain distinct.
 - `read_session_history({ sessionId, limit?, cursor? })` reads user and
   assistant messages oldest-first. Follow `nextCursor` until it is `null`.
   Large messages are returned in Unicode-safe pieces with the same ordinal and
